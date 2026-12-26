@@ -1,28 +1,68 @@
-/* Layout adapted from Monkeytype's compact navigation and centered practice area. */
-.app-shell{grid-template-columns:212px minmax(0,1fr);grid-template-rows:auto 1fr}
-.site-bar{grid-column:1 / -1;display:flex;align-items:center;gap:38px;width:100%;max-width:1500px;margin:0 auto;padding:26px 37px 14px}
-.site-bar .brand{flex:none;width:auto;margin:0;padding:0;border:0;font-size:21px}
-.site-bar .brand-symbol{width:31px}.site-bar .brand-logo{width:31px;height:31px}.site-bar .brand-sub{font-size:8px}
-.site-bar .module-navigation{display:flex;flex-direction:row;align-items:center;gap:6px;margin:0;padding:0;border:0}
-.site-bar .module-navigation button{border:0;box-shadow:none;background:transparent;padding:9px 10px;color:var(--muted);font-size:12px;gap:7px;white-space:nowrap}
-.site-bar .module-navigation button.active{color:#315f9b;background:#e8f1ff;border-radius:5px}
-.site-bar .module-navigation button:hover{color:#315f9b;background:#edf3fc}
-.site-bar .module-navigation button>.icon:last-child{display:none}.site-bar .module-navigation button>.icon:first-child{width:16px;height:16px}
-.app-shell>main{grid-column:1 / -1;margin:0 auto;align-self:start}
-.module-eolr>main{grid-column:2;grid-row:2}.module-eolr>.sidebar{grid-column:1;grid-row:2;top:0;height:100vh}
-.module-home>main{min-height:calc(100vh - 88px);padding-top:0;display:flex;flex-direction:column}
-.module-eolr .page-header h1{font-size:56px;letter-spacing:-2px}
-.module-bld #bld-app .page-header h1{font-size:44px;letter-spacing:-1px}
-.practice-home{display:flex;flex-direction:column;align-items:center;flex:1;min-height:calc(100vh - 112px);width:100%;max-width:1000px;margin:0 auto}
-.practice-mode-bar{display:flex;align-items:center;justify-content:center;gap:16px;flex-wrap:wrap;margin:65px auto 0;padding:10px 18px;background:#e8f0fa;border-radius:7px;color:var(--muted);font-size:12px}
-.practice-mode-bar i{height:15px;width:1px;background:#c3d4e7}.practice-mode-bar button{font-size:12px;color:var(--muted);padding:3px}.practice-mode-bar button:hover{color:var(--muted)}
-.practice-home-center{width:100%;max-width:760px;margin:auto;padding:54px 0 80px}
-.practice-home-center>p{font-size:13px;color:var(--muted);margin-bottom:13px}.practice-home-center h1{font-size:20px;font-weight:500;color:var(--muted);margin:0 0 32px}
-.practice-home-actions{display:flex;flex-wrap:wrap;align-items:baseline;gap:20px 38px}
-.practice-home-actions button{justify-content:flex-start;gap:12px;padding:0;font:600 31px/1.5 var(--mono);color:var(--muted);text-align:left}
-.practice-home-actions button:nth-child(2){color:var(--muted)}.practice-home-actions button span{font:500 16px 'Microsoft YaHei',sans-serif;white-space:nowrap}
-.practice-home-actions button .icon{width:18px;height:18px;opacity:.65}.practice-home-actions button:hover{text-decoration:underline;text-underline-offset:7px}
-.practice-home .background-settings{align-self:flex-end;margin:0 0 22px;width:auto;max-width:100%;padding:10px 0;background:transparent;border:0;border-radius:0}
-.practice-home .background-settings-heading{gap:25px}.practice-home .background-colors{margin-top:8px}
-@media(max-width:1000px){.site-bar{padding-left:25px;padding-right:25px}.module-eolr>main{grid-column:2}}
-@media(max-width:700px){.app-shell{display:block}.site-bar{padding:19px 18px 14px;gap:14px;flex-wrap:wrap}.site-bar .brand{margin:0;font-size:20px}.site-bar .module-navigation{width:100%;gap:2px;margin:0;overflow-x:auto}.site-bar .module-navigation button{padding:8px;font-size:11px}.module-eolr>.sidebar{height:auto;position:relative;padding:13px 18px 10px}.module-eolr .favorite-category{top:13px}.module-eolr .page-header h1{font-size:47px}.module-bld #bld-app .page-header h1{font-size:38px}.module-home>main{min-height:calc(100vh - 115px);padding:0 18px 20px}.practice-home{min-height:calc(100vh - 135px)}.practice-mode-bar{margin-top:35px;gap:9px;padding:9px 12px}.practice-mode-bar button,.practice-mode-bar>span{font-size:11px}.practice-home-center{padding:45px 0}.practice-home-center h1{font-size:18px;margin-bottom:25px}.practice-home-actions{flex-direction:column;align-items:flex-start;gap:18px}.practice-home-actions button{font-size:28px}.practice-home-actions button span{font-size:15px}.practice-home .background-settings{align-self:flex-start;margin-bottom:10px}}
+/* The home screen has one pair of training links. */
+.module-home main { display:flex; flex-direction:column; min-height:calc(100svh - var(--bar)); }
+.practice-home {
+  margin:auto; padding:32px 0; width:min(100%, 904px);
+  display:grid; align-items:center; grid-template-columns:1fr 1.18fr; gap:clamp(56px, 8vw, 120px);
+}
+.practice-home-actions { padding-bottom:12px; }
+.practice-home-actions h1 { color:var(--muted); font-size:15px; font-weight:500; padding-bottom:16px; }
+.practice-home-actions button {
+  display:grid; grid-template-columns:1fr auto; text-align:left; width:100%;
+  border-top:1px solid var(--rule); padding:26px 0; gap:8px 12px; --link:#275a99;
+}
+.practice-home-actions button:last-child { --link:#984769; border-bottom:1px solid var(--rule); }
+.practice-home-actions button span { display:flex; align-items:baseline; gap:18px; font-size:20px; font-weight:600; }
+.practice-home-actions b { color:var(--link); font:700 30px/1.2 var(--mono); min-width:4ch; }
+.practice-home-actions small { color:var(--muted); font-size:14px; line-height:1.7; }
+.practice-home-actions .icon { grid-column:2; grid-row:1 / 3; width:26px; height:26px; color:var(--link); transition:transform .18s; }
+.practice-home-actions button:is(:hover,:focus-visible) .icon { transform:translateX(5px); }
+.practice-home-actions button:is(:hover,:focus-visible) span { color:var(--link); }
+.module-home .page-footnote { border:0; }
+
+.home-model { text-align:center; }
+.home-model button { padding:8px; font-size:12px; color:var(--muted); }
+.home-model button:hover { color:var(--accent); }
+.logo-scene {
+  --size:clamp(142px,16vw,206px);
+  width:100%; height:calc(var(--size) * 1.9); display:grid; place-items:center;
+  perspective:1300px; user-select:none; cursor:grab; touch-action:none; position:relative;
+}
+.logo-scene:active { cursor:grabbing; }
+.logo-scene::before {
+  content:""; position:absolute; bottom:6%; height:6%; width:60%;
+  background:#2b4c7c33; filter:blur(16px); border-radius:50%;
+}
+.logo-rig, .logo-layer { position:relative; transform-style:preserve-3d; pointer-events:none; }
+.logo-rig { width:var(--size); height:var(--size); }
+.logo-layer.upper { height:calc(100% / 3); transform:rotateY(19deg); }
+.logo-layer.lower { height:calc(200% / 3); }
+.logo-face {
+  position:absolute; inset:0; display:grid; grid-template-columns:repeat(3,1fr);
+  gap:calc(var(--size) * .022); padding:calc(var(--size) * .014);
+  background:#223953; border-radius:5px; backface-visibility:hidden;
+}
+.logo-face i {
+  background:var(--tile); border-radius:10%;
+  box-shadow:inset 0 2px 1px #ffffff70, inset 0 -3px 2px #15274324;
+}
+.logo-face.front { --tile:#aacaf0; transform:translateZ(calc(var(--size) / 2)); }
+.logo-face.right { --tile:#5689cc; transform:rotateY(90deg) translateZ(calc(var(--size) / 2)); }
+.logo-face.left { --tile:#efb6cb; transform:rotateY(-90deg) translateZ(calc(var(--size) / 2)); }
+.logo-face.back { --tile:#486fa4; transform:rotateY(180deg) translateZ(calc(var(--size) / 2)); }
+.logo-face.top, .logo-face.base { height:var(--size); }
+.logo-face.top { --tile:#fcfdff; transform:rotateX(90deg) translateZ(calc(var(--size) / 2)); }
+.logo-face.base { --tile:#dde9f8; top:auto; transform:rotateX(-90deg) translateZ(calc(var(--size) / 2)); }
+.logo-face.top i:nth-child(6), .logo-face.front i:nth-child(5) { --tile:#eda8c3; }
+
+@media (max-width:700px) {
+  .practice-home { display:flex; flex-direction:column; width:min(100%,420px); gap:24px; padding:20px 0; }
+  .practice-home-actions { width:100%; padding:0; }
+  .practice-home-actions h1 { font-size:13px; padding-bottom:10px; }
+  .practice-home-actions button { padding:18px 2px; gap:4px 10px; }
+  .practice-home-actions button span { font-size:17px; gap:12px; }
+  .practice-home-actions button b { font-size:25px; }
+  .practice-home-actions small { font-size:13px; }
+  .home-model { width:85%; }
+  .logo-scene { --size:clamp(100px,17svh,155px); }
+  .home-model button { font-size:11px; }
+}

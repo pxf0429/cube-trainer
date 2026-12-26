@@ -147,6 +147,22 @@ export function learnMnemonic(store: BLDStore, code: string, text: string): { en
 export function matchesWord(answer: string, code: string, entries: BLDEntry[]): boolean {
     return entries.some(entry => entry.code === code && normalizeAnswer(entry.word) === normalizeAnswer(answer));
 }
+// A prompt can have several correct answers, even when only one entry
+// is due. Use the same eligible alternatives for grading and feedback.
+export function recallAnswers(prompt: BLDEntry, mode: string, store: BLDStore): string[] {
+    const answers = store.entries.filter(e => {
+        if (!eligibleEntry(e, store)) return false;
+        if (mode === "code-word") return e.code === prompt.code;
+        if (mode === "image-code") return !!prompt.image && e.image?.url === prompt.image.url;
+        return normalizeAnswer(e.word) === normalizeAnswer(prompt.word);
+    }).map(e => mode === "code-word" ? e.word : displayCode(e.code));
+    return Array.from(new Set(answers));
+}
+export function acceptsRecallAnswer(answer: string, prompt: BLDEntry, mode: string, store: BLDStore): boolean {
+    const answers = recallAnswers(prompt, mode, store);
+    if (mode === "code-word") return answers.some(word => normalizeAnswer(word) === normalizeAnswer(answer));
+    try { return answers.includes(displayCode(parseCode(answer))); } catch { return false; }
+}
 export function importBLD(value: any): BLDEntry[] {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("请选择词库JSON文件，或使用批量文本录入。");
     if (value.app === "cube-studio-bld" && value.version === 1 && Array.isArray(value.entries)) {

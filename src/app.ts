@@ -1,12 +1,13 @@
 import casesJson from "./data/EOLR.json";
 import { CubieCube } from "./lib/CubeLib";
 import { EOLRCase, EOLRMatch } from "./lib/EOLRCases";
-import { CATEGORIES, EO_PATTERNS, Stored, Favorite, Rating, hasAlignedCenters, keyForCase, loadStored, parseScramble, summarize } from "./lib/Practice";
+import { CATEGORIES, EO_PATTERNS, Stored, Favorite, Rating, hasAlignedCenters, keyForCase, loadStored, parseScramble, summarize, localDay } from "./lib/Practice";
 import { cubeMarkup, hiddenFaces, mappedFacesMarkup } from "./CubeView";
 import { icon } from "./Icons";
 import { CUBE_COLORS, ColorPart, DEFAULT_CUBE_COLORS, changeCubeColor, cubePalette } from "./lib/CubeColors";
 import { BlindfoldTrainer } from "./BlindfoldTrainer";
 import { buildLearningGraph } from "./lib/EOLRLearning";
+import { PracticeClock } from "./lib/PracticeClock";
 
 const cases = casesJson as EOLRCase[];
 const learning = buildLearningGraph(cases, CATEGORIES);
@@ -38,8 +39,7 @@ const newId = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), value
 let stored: Stored;
 try { stored = loadStored(localStorage.getItem(STORAGE_KEY)); } catch { stored = loadStored(null); }
 let trainingModule: "home" | "eolr" | "bld" = "home";
-let eolrPausedAt = performance.now();
-const blindfold = new BlindfoldTrainer(() => render(), toast);
+const blindfold = new BlindfoldTrainer(() => { if (trainingModule === "bld") render(); }, toast);
 let tab: "practice" | "library" | "history" = "practice";
 let modal: "scramble" | "help" | "case" | null = null;
 let referenceStack: string[] = [];
@@ -49,10 +49,11 @@ let favoriteMode = false, activeCase: string | undefined, search = "";
 let netView = false, pitch = -27, yaw = -34, dragging: { x: number; y: number; pitch: number; yaw: number } | null = null;
 let colorSettingsOpen = false;
 let cube = new CubieCube(), snapshots: CubieCube[] = [], moveHistory: string[] = [];
-let current: { id: string; scramble: string; match: EOLRMatch; started: number; elapsed: number; revealed: boolean; recorded: boolean; custom: boolean } | null = null;
+let current: { id: string; scramble: string; match: EOLRMatch; clock: PracticeClock; elapsed: number; revealed: boolean; recorded: boolean; custom: boolean } | null = null;
 let worker: Worker;
 let toastTimer: number | undefined;
-let modalError = "";
+let modalError = "", scrambleDraft = "";
+const homeCamera = { pitch: -29, yaw: -36 };
 
 function toast(message: string) {
     const node = document.querySelector<HTMLDivElement>("#toast")!;
@@ -61,13 +62,13 @@ function toast(message: string) {
     window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(() => node.classList.remove("visible"), 2500);
 }
-function save() {
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(stored)); }
-    catch { toast("浏览器暂时无法保存记录，本次练习仍可继续。"); }
+function save(): boolean {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(stored)); return true; }
+    catch { toast("本次更改未保存，请在关闭页面前导出记录。"); return false; }
 }
 function selectedLabel() {
     if (activeCase) return activeCase.replace(":", " · ");
-    return stored.categories.length === CATEGORIES.length ? "全部 9 个大类" : stored.categories.join(" / ");
+    return stored.categories.length === CATEGORIES.length ? "全部大类" : stored.categories.join("、");
 }
 function eoIcon(category: string) {
     const eo = EO_PATTERNS[category] || "000000";
@@ -84,46 +85,67 @@ function eligibleFavorites(): Favorite[] {
 }
 function statCards() {
     const stats = summarize(stored.attempts);
-    return '<div class="top-stats"><div>' + icon("bolt") + '<span>今日练习<b>' + stats.count + '<small> 题</small></b></span></div><div>' +
-        icon("clock") + '<span>平均识别<b>' + (stats.count ? (stats.average / 1000).toFixed(1) : "—") +
-        '<small> 秒</small></b></span></div></div>';
+    return '<div class="top-stats"><div>今日练习<b>' + stats.count + '<small> 题</small></b></div>' +
+        '<div>平均识别<b>' + (stats.count ? (stats.average / 1000).toFixed(1) + '<small> 秒</small>' : "—") + '</b></div></div>';
 }
 function moduleNavigation() {
-    return '<nav class="module-navigation" aria-label="训练项目">' + (["home", "eolr", "bld"] as const).map(module =>
-        '<button data-module="' + module + '" class="' + (module === trainingModule ? "active" : "") + '" aria-current="' +
-        (module === trainingModule ? "page" : "false") + '">' + icon(({ home: "home", eolr: "cube", bld: "memory" }[module])) +
-        '<span>' + ({ home: "训练首页", eolr: "EOLR 识别", bld: "盲拧记忆" }[module]) + '</span>' + icon("chevron") + '</button>').join("") + '</nav>';
+    return '<nav class="module-navigation" aria-label="训练项目">' + (["eolr", "bld"] as const).map(module =>
+        '<button data-module="' + module + '" aria-current="' + (module === trainingModule ? "page" : "false") + '">' +
+        (module === "eolr" ? "EOLR 识别" : "盲拧记忆") + '</button>').join("") + '</nav>';
+}
+function backgroundSettings() {
+    return '<details class="background-settings"><summary>' + icon("palette") + '背景设置</summary>' +
+        '<div class="background-colors"><label><input type="color" data-background="start" value="' + escape(background.start) + '">起始色</label>' +
+        '<label><input type="color" data-background="end" value="' + escape(background.end) + '">结束色</label>' +
+        '<button class="text-button" data-action="reset-background">恢复默认</button></div></details>';
+}
+function siteHeader() {
+    return '<header class="site-bar"><button class="brand" data-module="home" aria-label="返回魔方训练器首页">' +
+        '<img width="36" height="36" src="./favicon.svg?v=2" alt="">CUBE<span class="brand-sub">魔方训练器</span></button>' +
+        (trainingModule === "home" ? backgroundSettings() : moduleNavigation() +
+            (trainingModule === "eolr" ? '<button class="help-link" data-action="help" aria-label="使用说明与快捷键">' + icon("help") + '<span>快捷键</span></button>' : '')) +
+        '</header>';
 }
 function sidebar() {
-    const brand = '<header class="site-bar"><a class="brand" href="./" aria-label="魔方训练器首页"><span class="brand-symbol"><img class="brand-logo" src="./favicon.svg?v=2" width="36" height="36" alt="">' +
-        '</span><span>CUBE<span class="brand-sub">魔方训练器</span></span></a>' + moduleNavigation() + '</header>';
-    if (trainingModule !== "eolr") {
-        return brand;
-    }
-    return brand + '<aside class="sidebar">' +
-        '<div class="sidebar-caption">EO 分类索引</div><button class="category all-category ' +
-        (stored.categories.length === 9 && !favoriteMode ? "active" : "") + '" data-action="all">' + icon("library") +
-        '<span>全部大类</span><span class="count">51</span></button><div class="category-list" aria-label="选择EO大类">' +
-        learning.order.map(category => '<button class="category ' + (stored.categories.includes(category) ? "selected" : "") +
-            '" data-category="' + category + '" title="' + escape((learning.prerequisites.get(category) || []).length ? "先掌握：" + learning.prerequisites.get(category)!.join("、") : "基础大类") + '" aria-pressed="' + stored.categories.includes(category) + '">' + eoIcon(category) +
-            '<span>' + category + '</span><span class="count">' + cases.filter(c => c.category === category).length + '</span><i class="selection-dot" aria-hidden="true">' + icon("check") + '</i></button>').join("") +
-        '</div><div class="sidebar-rule"></div><button class="category favorite-category ' + (favoriteMode ? "active" : "") +
+    if (trainingModule !== "eolr") return "";
+    const all = stored.categories.length === CATEGORIES.length;
+    return '<aside class="sidebar" aria-label="练习范围">' +
+        '<div class="sidebar-caption">EO 分类<span>情形数</span></div><button class="category all-category ' +
+        (all && !favoriteMode ? "active" : "") + '" data-action="all" aria-pressed="' + (all && !favoriteMode) + '">' + icon("library") +
+        '<span>全部大类</span><span class="count">' + cases.length + '</span></button><div class="category-list" aria-label="选择 EO 大类">' +
+        learning.order.map(category => {
+            const selected = !all && stored.categories.includes(category);
+            const prerequisites = learning.prerequisites.get(category) || [];
+            return '<button class="category ' + (selected ? "selected" : "") +
+                '" data-category="' + category + '" title="' + escape(prerequisites.length ? "先掌握：" + prerequisites.join("、") : "基础大类") +
+                '" aria-pressed="' + selected + '">' + eoIcon(category) + '<span>' + category + '</span>' +
+                (selected ? icon("check") : '') + '<span class="count">' + cases.filter(c => c.category === category).length + '</span></button>';
+        }).join("") + '</div><button class="category favorite-category ' + (favoriteMode ? "active" : "") +
         '" data-action="favorites" aria-pressed="' + favoriteMode + '">' + icon("star") + '<span>收藏复习</span><span class="count">' +
-        availableFavorites().length + '</span></button>' + (activeCase ? '<div class="target-notice">正在定向练习<br><b>' +
-        escape(activeCase.replace(":", " · ")) + '</b><button data-action="clear-target">取消定向 ' + icon("close") + '</button></div>' : "") +
-        '<div class="sidebar-bottom"><div class="sidebar-spec"><b>U / M</b><span>LAST SIX EDGES<br>9 大类 · 51 种情形</span></div>' +
-        '<button class="help-link" data-action="help">' + icon("help") + ' 使用说明与快捷键</button></div></aside>';
+        availableFavorites().length + '</span></button>' + (activeCase ? '<div class="target-notice">定向练习<br><b>' +
+        escape(activeCase.replace(":", " · ")) + '</b><button data-action="clear-target">取消定向 ' + icon("close") + '</button></div>' : "") + '</aside>';
+}
+
+// A larger version of the brand mark, independent of the training cube.
+function homeCube() {
+    const face = (name: string, count: number) => '<div class="logo-face ' + name + '">' + '<i></i>'.repeat(count) + '</div>';
+    const sides = (count: number) => ["front", "right", "back", "left"].map(name => face(name, count)).join("");
+    return '<div class="home-model"><div class="logo-scene" data-cube-drag tabindex="0" role="group" aria-label="拖动或用方向键旋转魔方，按回车复位">' +
+        '<div class="logo-rig" style="transform:rotateX(' + homeCamera.pitch + 'deg) rotateY(' + homeCamera.yaw + 'deg)">' +
+        '<div class="logo-layer upper">' + sides(3) + face("top", 9) + face("base", 0) + '</div>' +
+        '<div class="logo-layer lower">' + sides(6) + face("top", 0) + face("base", 9) + '</div></div></div>' +
+        '<button data-action="home-camera" title="复位视角">' + icon("reset") + '拖动旋转，点击复位</button></div>';
 }
 function homeView() {
-    return '<section class="practice-home" aria-label="训练首页">' +
-        '<div class="practice-home-center"><h1>开始练习</h1>' +
-        '<div class="practice-home-actions"><button data-module="eolr">EOLR <span>棱块识别</span>' + icon("arrow") + '</button>' +
-        '<button data-module="bld">BLD <span>编码记忆</span>' + icon("arrow") + '</button></div></div>' +
-        '<section class="background-settings" aria-label="背景颜色设置"><div class="background-settings-heading"><span>背景颜色</span>' +
-        '<button class="text-button" data-action="reset-background">恢复默认</button></div><div class="background-colors">' +
-        '<label><input type="color" data-background="start" value="' + escape(background.start) + '" aria-label="渐变起始颜色"><span>起始色</span></label>' +
-        '<label><input type="color" data-background="end" value="' + escape(background.end) + '" aria-label="渐变结束颜色"><span>结束色</span></label>' +
-        '</div></section></section>';
+    const today = summarize(stored.attempts), stats = blindfold.stats;
+    const recognition = today.count ? "今日 " + today.count + " 题，平均 " + (today.average / 1000).toFixed(1) + " 秒" :
+        CATEGORIES.length + " 个 EO 大类，" + cases.length + " 种情形";
+    const memory = stats.words ? "已录入 " + stats.pairs + " 组编码，" + stats.due + " 个词待复习" : "建立编码词库，练习联想与回忆";
+    return '<section class="practice-home" aria-label="训练首页">' + homeCube() +
+        '<div class="practice-home-actions"><h1>选择练习</h1>' +
+        '<button data-module="eolr"><span><b>EOLR</b>棱块识别</span><small>' + recognition + '</small>' + icon("arrow") + '</button>' +
+        '<button data-module="bld"><span><b>BLD</b>盲拧记忆</span><small>' + memory + '</small>' + icon("arrow") + '</button></div></section>' +
+        '<footer class="page-footnote"><a href="./NOTICE.md" target="_blank" rel="noreferrer">关于与许可</a></footer>';
 }
 function header() {
     return '<div class="trainer-navigation"><header class="page-header">' + statCards() + '</header><nav class="page-tabs" aria-label="主导航">' +
@@ -136,10 +158,10 @@ function answerPanel() {
     const revealed = current && current.revealed;
     const canRate = revealed && !busy;
     const match = current && current.match;
-    let body = '<div class="answer-empty"><h3>判断这个状态</h3>' +
-        '<p>先判断 EO 大类。<br>再看两块 LR 棱的位置与色相。</p><div class="observation-steps"><span>EO 大类</span><span>LR 位置</span><span>处理方法</span></div>' +
-        '<button class="primary reveal-button" data-action="reveal" ' + (!current || busy ? "disabled" : "") + '>' + icon("eye") +
-        ' 揭晓识别与解法 <kbd>Space</kbd></button><small>按空格揭晓，再标记掌握程度。</small></div>';
+    let body = '<div class="answer-empty"><div><h3>先判断 EO 大类</h3>' +
+        '<p>再看 L、R 两条棱的位置和色相，<br>想好第一步怎么转。</p></div>' +
+        '<button class="primary reveal-button" data-action="reveal" ' + (!current || busy ? "disabled" : "") + '>' +
+        '查看解法 <kbd>Space</kbd></button></div>';
     if (revealed && match) {
         const auf = match.recognitionView.auf;
         body = '<div class="answer-revealed"><div class="case-heading"><span class="case-badge">' + escape(match.category) + '</span><span class="recognition-time">' +
@@ -147,12 +169,12 @@ function answerPanel() {
             (auf ? '<div class="basis-note">' + icon("reset") + '<div><b>U 层调整</b><p>先做 <strong>' + escape(auf) + '</strong></p></div></div>' : '') +
             '<div class="answer-section"><span class="section-label"><i></i>如何识别</span><p>' +
             escape(match.recognition) + '</p></div><div class="answer-section solution-section"><span class="section-label"><i></i>怎么处理</span><p>' +
-            solutionMarkup(match) + '</p></div><div class="answer-footnote">答案对应初始打乱。</div></div>';
+            solutionMarkup(match) + '</p></div></div>';
     }
-    return '<section class="answer-card"><div class="card-top"><span>' + icon("library") + ' 识别笔记</span><span class="soft-label">' +
-        (revealed ? "已揭晓" : "待观察") + '</span></div>' + body + '<div class="rating-section"><span>这一题，掌握得怎么样？</span><div><button class="rating again" data-rating="again" ' +
-        (!canRate ? "disabled" : "") + '>' + icon("reset") + ' 还需练习<kbd>2</kbd></button><button class="rating known" data-rating="known" ' +
-        (!canRate ? "disabled" : "") + '>' + icon("check") + ' 已掌握<kbd>1</kbd></button></div></div></section>';
+    return '<section class="answer-card' + (revealed ? ' revealed' : '') + '"><div class="card-top"><span>识别笔记</span>' +
+        (revealed ? '<span class="soft-label">初始打乱</span>' : '') + '</div>' + body +
+        (canRate ? '<div class="rating-section"><div><button class="rating again" data-rating="again">还需练习<kbd>2</kbd></button>' +
+            '<button class="rating known" data-rating="known">已掌握<kbd>1</kbd></button></div></div>' : '') + '</section>';
 }
 function colorSettings() {
     if (!colorSettingsOpen) return "";
@@ -180,25 +202,27 @@ function practiceView() {
         (availableFavorites().length ? "查看全部收藏" : "返回随机练习") + '</button></section>';
     const disabled = !current || busy;
     const isCustom = current?.custom && !busy;
-    const rangeCount = isCustom || activeCase ? 1 : cases.filter(c => stored.categories.includes(c.category)).length;
-    return '<div class="practice-toolbar"><div><span class="session-dot"></span><b>' + (isCustom ? "自定义练习" : favoriteMode ? "收藏复习" : "自由练习") +
-        '</b><span class="toolbar-separator"></span><span>' + escape(isCustom ? "你的打乱" : selectedLabel()) + '</span><span class="soft-label">' + rangeCount +
-        ' 种情形</span></div><button class="text-button" data-action="custom">' + icon("keyboard") + ' 输入打乱</button></div>' +
-        '<section class="scramble-card"><span class="section-label">打乱</span><div class="scramble-text">' +
+    const rangeCount = favoriteMode ? eligibleFavorites().length : activeCase ? 1 : cases.filter(c => stored.categories.includes(c.category)).length;
+    const range = isCustom ? "自定义打乱" : (favoriteMode ? "收藏复习" : selectedLabel()) + "　" + rangeCount + (favoriteMode ? " 道题" : " 种情形");
+    const scoped = favoriteMode || activeCase || stored.categories.length !== CATEGORIES.length;
+    return '<section class="scramble-card" aria-label="' + escape(range) + '">' +
+        (scoped && !isCustom ? '<div class="practice-range">' + escape(range) + '</div>' : '') +
+        '<span class="section-label">' + (isCustom ? "自定义" : "打乱") + '</span><div class="scramble-text">' +
         (busy ? '<span class="loading-line">' + (ready ? "正在准备下一题…" : "正在准备题目…") + '</span>' : current ? escape(current.scramble) :
             '<span class="error-inline">' + escape(errorMessage || "暂时没有题目") + '</span>') + '</div><button class="icon-button" data-action="copy" aria-label="复制打乱" title="复制打乱" ' +
-        (disabled ? "disabled" : "") + '>' + icon("copy") + '</button></section>' +
-        '<div class="practice-grid"><section class="cube-card"><div class="cube-card-top"><span class="case-number">魔方观察</span>' +
+        (disabled ? "disabled" : "") + '>' + icon("copy") + '</button>' +
+        '<button class="text-button" data-action="custom" aria-label="输入打乱" title="输入打乱">' + icon("keyboard") + '<span>输入打乱</span></button></section>' +
+        '<div class="practice-grid"><section class="cube-card"><div class="cube-card-top"><span class="case-number">观察魔方</span>' +
         '<div class="view-switch"><button data-view="3d" class="' + (!netView ? "active" : "") +
         '" aria-pressed="' + !netView + '">立体视图</button><button data-view="net" class="' + (netView ? "active" : "") + '" aria-pressed="' +
         netView + '">六面展开</button></div><button class="icon-button favorite-button ' + (isFavorite() ? "is-favorite" : "") +
         '" data-action="star" aria-label="' + (isFavorite() ? "取消收藏当前题目" : "收藏当前题目") + '" aria-pressed="' + isFavorite() +
-        '" title="收藏当前题目" ' + (disabled ? "disabled" : "") + '>' + icon("star") + '</button></div>' +
+        '" title="' + (isFavorite() ? "取消收藏当前题目" : "收藏当前题目") + '" ' + (disabled ? "disabled" : "") + '>' + icon("star") + '</button></div>' +
         '<div class="cube-stage ' + (busy ? "is-loading" : "") + '">' +
         (busy ? '<div class="stage-loading"><div class="loading-cube">' + icon("cube") + '</div><span>正在生成题目…</span></div>' :
             current ? cubeMarkup(cube, netView, stored.focusLR, pitch, yaw, stored.cubeColors) : '<div class="stage-error">' + icon("help") + '<p>' + escape(errorMessage) +
             '</p><button class="primary" data-action="retry">重新准备</button></div>') +
-        '<div class="stage-top-line"><span>' + (moveHistory.length ? "已操作 " + moveHistory.length + " 步" : "观察 EO，再寻找 LR") +
+        '<div class="stage-top-line"><span>' + (moveHistory.length ? "已操作 " + moveHistory.length + " 步" : "初始状态") +
         '</span><span class="stage-time">' + icon("clock") + '<b data-timer>0.0</b><small>s</small></span></div>' +
         (!netView && current && !busy ? '<div class="camera-hint">拖动魔方旋转视角 <span>·</span> <button data-camera="home">复位视角</button></div>' : "") + '</div>' +
         '<div class="cube-options"><label class="switch-label"><input type="checkbox" id="focus-lr" ' + (stored.focusLR ? "checked" : "") +
@@ -212,14 +236,14 @@ function practiceView() {
             '</kbd></button>').join("") + '<button class="undo-button" data-action="undo" aria-label="撤销一步" title="撤销一步" ' +
             (!moveHistory.length || busy ? "disabled" : "") + '>' + icon("reset") + '</button></div></section>' + answerPanel() + '</div>' +
         '<div class="session-footer"><div>' + icon("keyboard") + '<span><kbd>Space</kbd> 揭晓 / 下一题 <span class="footer-dot">·</span> <kbd>Enter</kbd> 重置魔方</span></div>' +
-        '<button class="next-button" data-action="next" ' + (busy ? "disabled" : "") + '>' + (current && current.revealed ? "下一题" : "跳过这一题") +
+        '<button class="next-button" data-action="next" ' + (busy ? "disabled" : "") + '>' + (current && current.revealed ? "下一题" : "跳过") +
         ' ' + icon("arrow") + '</button></div>' + (errorMessage && current ? '<div class="inline-warning" role="alert">' + escape(errorMessage) + '</div>' : "") +
         '<div class="mobile-actionbar" aria-label="手机练习操作">' + (current?.revealed
             ? '<button class="rating again" data-rating="again" ' + (busy ? "disabled" : "") + '>' + icon("reset") +
               ' 还需练习</button><button class="rating known" data-rating="known" ' + (busy ? "disabled" : "") + '>' + icon("check") +
               ' 已掌握</button><button class="icon-button" data-action="next" aria-label="下一题" ' + (busy ? "disabled" : "") + '>' + icon("arrow") + '</button>'
             : '<button class="primary" data-action="reveal" ' + (disabled ? "disabled" : "") + '>' + icon("eye") +
-              ' 揭晓识别与解法</button><button class="icon-button" data-action="next" aria-label="跳过这一题" ' + (busy ? "disabled" : "") + '>' + icon("arrow") + '</button>') + '</div>';
+              ' 查看解法</button><button class="icon-button" data-action="next" aria-label="跳过这一题" ' + (busy ? "disabled" : "") + '>' + icon("arrow") + '</button>') + '</div>';
 }
 function caseReferenceLink(targetKey: string, label?: string) {
     const target = learning.byKey.get(targetKey);
@@ -262,11 +286,13 @@ function libraryView() {
 }
 function historyView() {
     const summary = summarize(stored.attempts);
+    const today = localDay(Date.now());
+    const ratedToday = stored.attempts.some(a => a.rating !== "viewed" && localDay(a.at) === today);
     const recent = stored.attempts.slice(-12).reverse();
     return '<div class="section-heading"><div><h2>练习记录</h2><p>查看识别耗时与掌握情况。记录仅保存在当前浏览器，可导出备份。</p></div><div class="backup-actions"><button class="text-button" data-action="import">' +
-        icon("reset") + ' 导入备份</button><button class="outline-button" data-action="export">' + icon("download") + ' 导出记录</button></div></div>' +
+        icon("upload") + ' 导入备份</button><button class="outline-button" data-action="export">' + icon("download") + ' 导出记录</button></div></div>' +
         '<div class="history-stats"><div><span>今日已练</span><b>' + summary.count + '<small> 题</small></b></div><div><span>今日自评掌握率</span><b>' +
-        summary.rate + '<small> %</small></b></div><div><span>累计覆盖情形</span><b>' + new Set(stored.attempts.map(a => a.key)).size +
+        (ratedToday ? summary.rate + '<small> %</small>' : '—') + '</b></div><div><span>累计覆盖情形</span><b>' + new Set(stored.attempts.map(a => a.key)).size +
         '<small> / 51</small></b></div><div><span>收藏待复习</span><b>' + availableFavorites().length + '<small> 题</small></b></div></div>' +
         '<section class="history-card"><div class="card-top"><span>各大类练习情况</span><span class="soft-label">累计记录</span></div><div class="table-scroll"><table><thead><tr><th>EO 大类</th><th>练习次数</th><th>已覆盖情形</th><th>平均识别</th><th>自评掌握率</th><th></th></tr></thead><tbody>' +
         learning.order.map(category => {
@@ -301,7 +327,7 @@ function modalView() {
     return '<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-header"><h2 id="modal-title">' +
         (modal === "scramble" ? "输入打乱" : "使用说明与快捷键") + '</h2><button class="icon-button" data-action="close-modal" aria-label="关闭">' +
         icon("close") + '</button></div>' + (modal === "scramble" ? '<p>仅支持 U / M 转动，顶底色中心需位于顶面和底面。</p><label class="input-label" for="custom-scramble">打乱公式</label>' +
-        '<textarea id="custom-scramble" rows="4" placeholder="例如：M\' U M2 U M\'" spellcheck="false"></textarea><div class="modal-error" role="alert">' + escape(modalError) +
+        '<textarea id="custom-scramble" rows="4" placeholder="例如：M\' U M2 U M\'" spellcheck="false">' + escape(scrambleDraft) + '</textarea><div class="modal-error" role="alert">' + escape(modalError) +
         '</div><button class="primary" data-action="submit-scramble">开始这道题 ' + icon("arrow") + '</button>' :
         '<p>观察 EO → 识别 LR → 想好解法。按空格揭晓，完成后标记掌握程度。</p><div class="shortcut-list"><div><span>揭晓 / 下一题</span><kbd>Space</kbd></div><div><span>重置初始打乱</span><kbd>Enter</kbd></div>' +
         '<div><span>U / U\'</span><kbd>J / F</kbd></div><div><span>M / M\'</span><kbd>K / I</kbd></div><div><span>U2 / M2</span><kbd>Shift + J / K</kbd></div><div><span>已掌握 / 还需练习</span><kbd>1 / 2</kbd></div><div><span>撤销一步</span><kbd>←</kbd></div></div>' +
@@ -309,37 +335,79 @@ function modalView() {
         '<div class="credits"><a href="./NOTICE.md" target="_blank" rel="noreferrer">关于与致谢</a> · <a href="./LICENSE" target="_blank" rel="noreferrer">开源许可</a></div>') + '</section></div>';
 }
 function render() {
+    dragging = null;
+    const categoryScroll = app.querySelector(".category-list")?.scrollLeft || 0;
+    const sidebarScroll = app.querySelector(".sidebar")?.scrollTop || 0;
     const expandedCases = new Set(Array.from(app.querySelectorAll<HTMLDetailsElement>('details[data-case-details][open]')).map(node=>node.dataset.caseDetails));
-    app.innerHTML = '<div class="app-shell module-' + trainingModule + '">' + sidebar() + '<main>' +
+    app.innerHTML = '<div class="app-shell module-' + trainingModule + '">' + siteHeader() + sidebar() + '<main>' +
         (trainingModule === "home" ? homeView() : trainingModule === "bld" ? blindfold.markup() : header() +
         (tab === "practice" ? practiceView() : tab === "library" ? libraryView() : historyView()) +
         '<footer class="page-footnote"><button data-action="help">使用说明与许可</button></footer>') + '</main></div>' + modalView();
     app.querySelectorAll<HTMLDetailsElement>('details[data-case-details]').forEach(node=>node.open=expandedCases.has(node.dataset.caseDetails));
     const bldRoot = app.querySelector<HTMLElement>("#bld-app"); if (bldRoot) blindfold.mount(bldRoot);
+    const categoryList = app.querySelector(".category-list"), sidebarNode = app.querySelector(".sidebar");
+    if (categoryList) categoryList.scrollLeft = categoryScroll;
+    if (sidebarNode) sidebarNode.scrollTop = sidebarScroll;
+    syncClocks();
+    if (!netView && trainingModule === "eolr" && tab === "practice") fitProjection();
+}
+
+// Fit the three projected faces inside the stage, leaving space for the
+// timer and the camera controls. Scale the scene after perspective projection
+// to keep the mapping distances and the cube geometry unchanged.
+function fitProjection() {
+    const scene = app.querySelector<HTMLElement>(".cube-stage .cube-scene");
+    if (!scene || !scene.parentElement) return;
+    scene.style.transform = "none";
+    const stage = scene.parentElement.getBoundingClientRect();
+    const x = stage.left + stage.width / 2, y = stage.top + stage.height / 2;
+    const width = stage.width / 2 - 8, height = stage.height / 2 - 30;
+    let top = 0, bottom = 0, halfWidth = 0;
+    scene.querySelectorAll<HTMLElement>(".mapped-face,.cube-face").forEach(face => {
+        const rect = face.getBoundingClientRect();
+        top = Math.max(top, y - rect.top);
+        bottom = Math.max(bottom, rect.bottom - y);
+        halfWidth = Math.max(halfWidth, x - rect.left, rect.right - x);
+    });
+    const scale = Math.min(1, width / halfWidth, 2 * height / (top + bottom));
+    const offset = Math.max(top * scale - height, Math.min(0, height - bottom * scale));
+    scene.style.transform = "translateY(" + offset + "px) scale(" + scale + ")";
+}
+window.addEventListener("resize", fitProjection);
+
+function syncClocks() {
+    const visible = !document.hidden && !modal;
+    current?.clock.setRunning(visible && trainingModule === "eolr" && tab === "practice" && !busy && !current.revealed);
+    blindfold.syncClocks(visible && trainingModule === "bld");
     updateTimer();
 }
+document.addEventListener("visibilitychange", syncClocks);
 function updateTimer() {
+    if (trainingModule !== "eolr" || tab !== "practice") return;
     const node = app.querySelector<HTMLElement>("[data-timer]");
     if (node) node.textContent = current && !busy
-        ? ((current.revealed ? current.elapsed : performance.now() - current.started) / 1000).toFixed(1) : "0.0";
+        ? (current.clock.read() / 1000).toFixed(1) : "0.0";
 }
 window.setInterval(updateTimer, 100);
 
 function setCase(scramble: string, custom = false) {
     try {
         const parsed = parseScramble(scramble);
-        current = { id: newId(), scramble: parsed.scramble, match: parsed.match, started: performance.now(), elapsed: 0, revealed: false, recorded: false, custom };
+        current = { id: newId(), scramble: parsed.scramble, match: parsed.match, clock: new PracticeClock(), elapsed: 0, revealed: false, recorded: false, custom };
         cube = parsed.cube;
         snapshots = [cube];
         moveHistory = [];
         errorMessage = "";
         busy = false;
-        if (trainingModule !== "eolr") eolrPausedAt = performance.now();
         sequence++;
         pitch = -27; yaw = -34;
+        if (trainingModule !== "eolr" || tab !== "practice" || modal) return;
         render();
-        if (trainingModule === "eolr" && tab === "practice" && sequence > 1 && window.matchMedia("(max-width: 700px)").matches) {
-            app.querySelector(".scramble-card")?.scrollIntoView({ block: "start" });
+        if (window.matchMedia("(max-width: 700px)").matches) {
+            const controls = app.querySelector(".move-controls"), bar = app.querySelector(".mobile-actionbar");
+            if (sequence > 1 || (controls && bar && controls.getBoundingClientRect().bottom > bar.getBoundingClientRect().top)) {
+                app.querySelector(".scramble-card")?.scrollIntoView({ block: "start" });
+            }
         }
     } catch (error) {
         busy = false;
@@ -362,25 +430,35 @@ function record(rating: Rating) {
     save();
 }
 function next(force = false) {
-    if (!ready || (busy && !force)) return;
-    record("viewed");
+    if (busy && !force) return;
+    const previous = current?.scramble;
+    current = null;
+    moveHistory = [];
+    snapshots = [];
     errorMessage = "";
     requestId++;
     if (favoriteMode) {
         const pool = eligibleFavorites();
-        if (!pool.length) { toast("当前筛选内没有收藏，试试选择全部大类。"); render(); return; }
-        const alternatives = pool.filter(f => f.scramble !== current?.scramble);
+        if (!pool.length) { busy = false; if (trainingModule === "eolr") render(); return; }
+        if (tab !== "practice") render();
+        const alternatives = pool.filter(f => f.scramble !== previous);
         const source = alternatives.length ? alternatives : pool;
         setCase(source[Math.floor(Math.random() * source.length)].scramble);
         return;
     }
+    if (!ready) {
+        if (busy) render();
+        else initializeWorker();
+        return;
+    }
     busy = true;
-    render();
+    if (trainingModule === "eolr" && !modal) render();
     worker.postMessage({ type: "generate", id: requestId, categories: stored.categories, caseKey: activeCase });
 }
 function reveal() {
     if (!current || current.revealed || busy) return;
-    current.elapsed = performance.now() - current.started;
+    current.clock.setRunning(false);
+    current.elapsed = current.clock.read();
     current.revealed = true;
     record("viewed");
     render();
@@ -401,14 +479,17 @@ function reset() {
 }
 function openModal(value: "scramble" | "help") {
     previousFocus = document.activeElement as HTMLElement;
-    modal = value; modalError = ""; render();
+    modal = value; modalError = ""; scrambleDraft = ""; render();
     window.requestAnimationFrame(() => app.querySelector<HTMLElement>(value === "scramble" ? "#custom-scramble" : ".modal [data-action=close-modal]")?.focus());
 }
 function closeModal() {
     modal = null; modalError = ""; render();
     // Restore focus to an equivalent button after re-rendering.
     const action = previousFocus?.dataset.action;
-    if (action) app.querySelector<HTMLElement>('[data-action="' + action + '"]')?.focus();
+    if (action) {
+        const button = action === "help" && previousFocus?.closest("footer") ? "footer button" : '[data-action="' + action + '"]';
+        app.querySelector<HTMLElement>(button)?.focus({ preventScroll:true });
+    }
     const reference = previousFocus?.dataset.caseReference;
     if (reference) Array.from(app.querySelectorAll<HTMLElement>('[data-case-reference]')).find(node => node.dataset.caseReference === reference)?.focus();
 }
@@ -425,16 +506,22 @@ function openCaseReference(targetKey: string) {
 function initializeWorker() {
     worker?.terminate();
     ready = false; busy = true; errorMessage = ""; render();
-    worker = new Worker("./generator.worker.js", { type: "module" });
+    const failed = (message: string) => {
+        busy = false; errorMessage = message;
+        if (trainingModule === "eolr" && tab === "practice" && !modal) render();
+    };
+    const unavailable = () => { ready = false; failed("出题器未能启动，请点击重新准备。"); };
+    try { worker = new Worker("./generator.worker.js", { type: "module" }); }
+    catch { unavailable(); return; }
     worker.onmessage = event => {
         const message = event.data;
-        if (message.type === "ready") { ready = true; busy = false; if (!current) next(); else render(); }
+        if (message.type === "ready") { ready = true; busy = false; if (!current) next(); }
         else if (message.type === "case" && message.id === requestId) setCase(message.scramble);
         else if (message.type === "error" && (!message.id || message.id === requestId)) {
-            busy = false; errorMessage = message.message; render();
+            failed(message.message);
         }
     };
-    worker.onerror = () => { ready = false; busy = false; errorMessage = "出题器未能启动，请点击重新准备。"; render(); };
+    worker.onerror = unavailable;
     worker.postMessage({ type: "init" });
 }
 
@@ -442,47 +529,48 @@ app.addEventListener("click", async event => {
     const target = (event.target as Element).closest<HTMLElement>("button, a[data-case-reference]");
     if (!target || target.hasAttribute("disabled")) return;
     if (target.dataset.action === "reset-background") {
-        background = { ...DEFAULT_BACKGROUND }; saveBackground(); render();
-        app.querySelector<HTMLElement>('[data-action="reset-background"]')?.focus(); return;
+        background = { ...DEFAULT_BACKGROUND }; saveBackground();
+        app.querySelectorAll<HTMLInputElement>("[data-background]").forEach(input => input.value = background[input.dataset.background as keyof typeof background]);
+        return;
     }
+    if (target.dataset.action === "home-camera") { setHomeCamera(-29, -36); return; }
     if (target.dataset.module) {
         const nextModule = target.dataset.module as typeof trainingModule;
         if (nextModule === trainingModule) return;
-        if (trainingModule === "eolr") eolrPausedAt = performance.now();
-        if (nextModule === "eolr" && current && !current.revealed) current.started += Math.max(0, performance.now() - eolrPausedAt);
         trainingModule = nextModule; modal = null; render();
-        if (trainingModule === "eolr" && !worker) initializeWorker();
+        if (trainingModule === "eolr" && !worker && !current) initializeWorker();
         window.scrollTo({ top: 0 }); return;
     }
     if (trainingModule !== "eolr") return;
     if (target.dataset.caseReference) { event.preventDefault(); openCaseReference(target.dataset.caseReference); return; }
     if (target.dataset.tab) {
-        const previousTab = tab;
         tab = target.dataset.tab as typeof tab;
-        render();
-        if (tab === "practice" && previousTab !== "practice") next(true);
+        if (tab === "practice" && favoriteMode && !current && eligibleFavorites().length) next(true);
+        else render();
         return;
     }
     if (target.dataset.category) {
+        if (tab === "history") {
+            tab = "practice"; favoriteMode = false; stored.categories = [...CATEGORIES];
+        }
         const category = target.dataset.category;
-        if (stored.categories.length === 9) stored.categories = [category];
+        if (stored.categories.length === CATEGORIES.length) stored.categories = [category];
         else if (stored.categories.includes(category)) {
             if (stored.categories.length === 1) { toast("至少保留一个大类，或点击“全部大类”。"); return; }
             stored.categories = stored.categories.filter(c => c !== category);
         } else stored.categories.push(category);
-        activeCase = undefined; save(); render();
-        if (tab === "practice") next(true);
+        activeCase = undefined; save(); next(true);
         return;
     }
     if (target.dataset.trainCase) {
         modal = null;
         activeCase = target.dataset.trainCase;
         stored.categories = [activeCase.split(":")[0]]; favoriteMode = false; tab = "practice";
-        save(); render(); next(true); return;
+        save(); next(true); return;
     }
     if (target.dataset.practiceCategory) {
         stored.categories = [target.dataset.practiceCategory]; activeCase = undefined; favoriteMode = false; tab = "practice";
-        save(); render(); next(true); return;
+        save(); next(true); return;
     }
     if (target.dataset.move) { move(target.dataset.move); return; }
     if (target.dataset.rating) { record(target.dataset.rating as Rating); next(); return; }
@@ -492,10 +580,10 @@ app.addEventListener("click", async event => {
         netView = false; render(); return;
     }
     switch (target.dataset.action) {
-        case "all": stored.categories = [...CATEGORIES]; activeCase = undefined; favoriteMode = false; save(); render(); if (tab === "practice") next(true); break;
-        case "favorites": favoriteMode = !favoriteMode; activeCase = undefined; stored.categories = [...CATEGORIES]; tab = "practice"; save(); render(); next(true); break;
-        case "all-favorites": stored.categories = [...CATEGORIES]; activeCase = undefined; save(); render(); next(true); break;
-        case "clear-target": activeCase = undefined; render(); if (tab === "practice") next(true); break;
+        case "all": if (tab === "history") tab = "practice"; stored.categories = [...CATEGORIES]; activeCase = undefined; favoriteMode = false; save(); next(true); break;
+        case "favorites": favoriteMode = !favoriteMode; activeCase = undefined; stored.categories = [...CATEGORIES]; tab = "practice"; save(); next(true); break;
+        case "all-favorites": stored.categories = [...CATEGORIES]; activeCase = undefined; save(); next(true); break;
+        case "clear-target": activeCase = undefined; next(true); break;
         case "reveal": reveal(); break;
         case "next": next(); break;
         case "reset": reset(); break;
@@ -511,7 +599,7 @@ app.addEventListener("click", async event => {
             const textarea = app.querySelector<HTMLTextAreaElement>("#custom-scramble")!;
             try {
                 const parsed = parseScramble(textarea.value);
-                requestId++; record("viewed"); modal = null; favoriteMode = false;
+                requestId++; modal = null; favoriteMode = false;
                 activeCase = undefined; setCase(parsed.scramble, true);
             } catch (error) {
                 modalError = error.message;
@@ -523,7 +611,10 @@ app.addEventListener("click", async event => {
         case "star": if (current) {
             if (isFavorite()) stored.favorites = stored.favorites.filter(f => f.scramble !== current!.scramble);
             else stored.favorites.push({ id: newId(), key: keyForCase(current.match), scramble: current.scramble, at: Date.now() });
-            save(); render(); toast(isFavorite() ? "已收藏，可在“收藏复习”中再练。" : "已取消收藏");
+            const added = isFavorite(), saved = save();
+            if (favoriteMode && !added) next(true);
+            else render();
+            if (saved) toast(added ? "已收藏，可在“收藏复习”中再练。" : "已取消收藏");
         } break;
         case "copy": if (current) {
             try { await navigator.clipboard.writeText(current.scramble); toast("打乱已复制"); }
@@ -562,13 +653,15 @@ app.addEventListener("change", async event => {
             const imported = loadStored(JSON.stringify(raw));
             stored.attempts = Array.from(new Map([...stored.attempts, ...imported.attempts].map(a => [a.id, a])).values()).sort((a, b) => a.at - b.at).slice(-1000);
             stored.favorites = Array.from(new Map([...stored.favorites, ...imported.favorites].map(f => [f.scramble, f])).values()).slice(-500);
-            save(); render(); toast("记录与收藏已合并");
+            if (save()) toast("记录与收藏已合并");
+            render();
         } catch (error) { toast(error.message || "文件无法读取"); }
     }
 });
 app.addEventListener("input", event => {
     if (trainingModule !== "eolr") return;
     const input = event.target as HTMLInputElement;
+    if (input.id === "custom-scramble") scrambleDraft = input.value;
     if (input.id === "library-search") {
         search = input.value;
         const expanded = new Set(Array.from(app.querySelectorAll<HTMLDetailsElement>('details[data-case-details][open]')).map(node=>node.dataset.caseDetails));
@@ -576,15 +669,28 @@ app.addEventListener("input", event => {
         app.querySelectorAll<HTMLDetailsElement>('details[data-case-details]').forEach(node=>node.open=expanded.has(node.dataset.caseDetails));
     }
 });
+function setHomeCamera(x: number, y: number) {
+    homeCamera.pitch = x; homeCamera.yaw = y;
+    const rig = app.querySelector<HTMLElement>(".logo-rig");
+    if (rig) rig.style.transform = "rotateX(" + x + "deg) rotateY(" + y + "deg)";
+}
+document.addEventListener("click", event => {
+    const settings = app.querySelector<HTMLDetailsElement>(".background-settings");
+    if (settings?.open && !settings.contains(event.target as Node)) settings.open = false;
+});
 app.addEventListener("pointerdown", event => {
-    if (!(event.target as Element).closest("[data-cube-drag]")) return;
-    dragging = { x: event.clientX, y: event.clientY, pitch, yaw };
-    (event.target as HTMLElement).setPointerCapture(event.pointerId);
+    const scene = (event.target as Element).closest<HTMLElement>("[data-cube-drag]");
+    if (!scene || !event.isPrimary || event.button !== 0) return;
+    const camera = trainingModule === "home" ? homeCamera : { pitch, yaw };
+    dragging = { x: event.clientX, y: event.clientY, ...camera };
+    scene.setPointerCapture(event.pointerId);
 });
 app.addEventListener("pointermove", event => {
-    if (!dragging) return;
-    pitch = Math.max(-85, Math.min(85, dragging.pitch - (event.clientY - dragging.y) * 0.45));
-    yaw = dragging.yaw + (event.clientX - dragging.x) * 0.45;
+    if (!dragging || !event.isPrimary) return;
+    const x = Math.max(-85, Math.min(85, dragging.pitch - (event.clientY - dragging.y) * 0.45));
+    const y = dragging.yaw + (event.clientX - dragging.x) * 0.45;
+    if (trainingModule === "home") { setHomeCamera(x, y); return; }
+    pitch = x; yaw = y;
     const rig = app.querySelector<HTMLElement>(".cube-rig");
     if (rig) rig.style.transform = "rotateX(" + pitch + "deg) rotateY(" + yaw + "deg)";
     const mappings = app.querySelector<HTMLElement>(".cube-mappings");
@@ -593,10 +699,24 @@ app.addEventListener("pointermove", event => {
         mappings.dataset.faces = faces;
         mappings.innerHTML = mappedFacesMarkup(cube, stored.focusLR, pitch, yaw, stored.cubeColors);
     }
+    fitProjection();
 });
 app.addEventListener("pointerup", () => dragging = null);
 app.addEventListener("pointercancel", () => dragging = null);
 window.addEventListener("keydown", event => {
+    if (trainingModule === "home") {
+        const settings = app.querySelector<HTMLDetailsElement>(".background-settings");
+        if (event.key === "Escape" && settings?.open) {
+            settings.open = false; settings.querySelector("summary")?.focus();
+        }
+        if ((event.target as Element).matches(".logo-scene") && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter"].includes(event.key)) {
+            event.preventDefault();
+            if (event.key === "Enter") setHomeCamera(-29, -36);
+            else setHomeCamera(Math.max(-85, Math.min(85, homeCamera.pitch + (event.key === "ArrowUp" ? 12 : event.key === "ArrowDown" ? -12 : 0))),
+                homeCamera.yaw + (event.key === "ArrowRight" ? 12 : event.key === "ArrowLeft" ? -12 : 0));
+        }
+        return;
+    }
     if (event.key === "Escape" && modal) { event.preventDefault(); closeModal(); return; }
     if (modal && event.key === "Tab") {
         const elements = Array.from(app.querySelectorAll<HTMLElement>(".modal button, .modal textarea, .modal a"));
@@ -605,9 +725,9 @@ window.addEventListener("keydown", event => {
         else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
         return;
     }
-    if (event.altKey || event.ctrlKey || event.metaKey || event.repeat || modal || tab !== "practice" || trainingModule !== "eolr") return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.repeat || modal || tab !== "practice" || trainingModule !== "eolr" || !current || busy) return;
     const target = event.target as HTMLElement;
-    if (target.closest("input, textarea, select, [contenteditable=true]") || (target.closest("button") && (event.key === " " || event.key === "Enter"))) return;
+    if (target.closest("input, textarea, select, [contenteditable=true]") || (target.closest("button, a, summary") && (event.key === " " || event.key === "Enter"))) return;
     if (event.key === " ") { event.preventDefault(); current?.revealed ? next() : reveal(); }
     else if (event.key === "Enter") { event.preventDefault(); reset(); }
     else if (event.key === "ArrowLeft") { event.preventDefault(); if (snapshots.length > 1) { snapshots.pop(); moveHistory.pop(); cube = snapshots[snapshots.length - 1]; render(); } }

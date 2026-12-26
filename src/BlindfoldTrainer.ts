@@ -1,6 +1,7 @@
+import { PracticeClock } from "./lib/PracticeClock";
 import { icon } from "./Icons";
 import { BLDEntry, BLDGroup, BLDStore, BLDScheme, MemoryImage, DEMO_WORDS, activeAlphabet, displayCode, eligibleEntry, importBLD,
-    loadBLDStore, makeEntry, matchesWord, mergeEntries, parseBulkEntries, parseCode, parseLetters, reviewEntry, safeImageUrl, schemaLetters, learnMnemonic, randomCode, unmemorizedCodes } from "./lib/Blindfold";
+    loadBLDStore, makeEntry, acceptsRecallAnswer, recallAnswers, mergeEntries, parseBulkEntries, parseCode, parseLetters, reviewEntry, safeImageUrl, schemaLetters, learnMnemonic, randomCode, unmemorizedCodes } from "./lib/Blindfold";
 import { searchMemoryImages } from "./lib/MemoryImages";
 import { mnemonicImages, mnemonicWords } from "./lib/MnemonicCandidates";
 
@@ -21,6 +22,7 @@ export class BlindfoldTrainer {
     private encodingChoosing = false;
     private draft = emptyDraft();
     private editing: string | null = null;
+    private editorOpen = false;
     private query = "";
     private matrix = false;
     private bulkOpen = false;
@@ -37,10 +39,10 @@ export class BlindfoldTrainer {
     private batchAbort: AbortController | null = null;
     private mode: Mode = "code-word";
     private filter = "all";
-    private question: { id: string; started: number; done: boolean; answer: string; correct: boolean; elapsed: number } | null = null;
+    private question: { id: string; clock: PracticeClock; done: boolean; answer: string; correct: boolean; elapsed: number } | null = null;
     private previousCode = "";
     private sequenceLength = 6;
-    private sequence: { ids: string[]; stage: "memorize" | "recall" | "result"; answers: string[]; results: boolean[]; started: number; elapsed: number } | null = null;
+    private sequence: { ids: string[]; stage: "memorize" | "recall" | "result"; answers: string[]; results: boolean[]; clock: PracticeClock; elapsed: number } | null = null;
     private edgeDraft = "";
     private cornerDraft = "";
 
@@ -49,10 +51,23 @@ export class BlindfoldTrainer {
         this.edgeDraft = this.store.edgeLetters.join(" "); this.cornerDraft = this.store.cornerLetters.join(" ");
         this.encoding = { code: randomCode(this.store), word: "", phase: "input", entryId: "", existing: false, reused: false, error: "", saved: true };
     }
+    syncClocks(visible: boolean) {
+        const active = visible && this.view === "train";
+        this.question?.clock.setRunning(active && !this.question.done);
+        this.sequence?.clock.setRunning(active && this.sequence.stage === "memorize");
+    }
+    private invalidateEntry(id: string) {
+        if (this.question?.id === id) this.question = null;
+        if (this.sequence?.ids.includes(id)) this.sequence = null;
+        if (this.encoding.entryId === id) {
+            this.encodingCandidates = []; this.encodingChoosing = false;
+            this.encoding = { code: randomCode(this.store), word: "", phase: "input", entryId: "", existing: false, reused: false, error: "", saved: true };
+        }
+    }
     get stats() {
         const entries = this.store.entries, reviews = entries.reduce((sum, entry) => sum + entry.reviews, 0);
         return { words: entries.length, pairs: new Set(entries.map(e => e.code)).size, images: entries.filter(e => e.image).length,
-            reviews, due: entries.filter(e => e.due <= Date.now()).length,
+            reviews, due: entries.filter(e => e.due <= Date.now() && eligibleEntry(e, this.store)).length,
             accuracy: reviews ? Math.round(entries.reduce((sum, e) => sum + e.correct, 0) / reviews * 100) : 0 };
     }
     private save(): boolean {
@@ -77,7 +92,7 @@ export class BlindfoldTrainer {
         const src = image ? image.cachedUrl || (proxy ? './api/memory-image?url=' + encodeURIComponent(displayUrl) : displayUrl) : '';
         return '<div class="bld-image ' + (large ? 'large-image ' : '') + (!image ? 'no-image' : '') + '">' +
             (image ? '<img data-memory-image data-original-src="' + esc(displayUrl) + '" src="' + esc(src) + '" alt="' + esc(word) + '" loading="lazy" referrerpolicy="no-referrer">' : '') +
-            '<span class="image-fallback">' + icon("image") + '<span>' + (image ? '图片未能加载' : '为联想留一个画面') + '</span></span></div>';
+            '<span class="image-fallback">' + icon("image") + '<span>' + (image ? '图片未能加载' : '暂无配图') + '</span></span></div>';
     }
     private credit(image?: MemoryImage): string {
         if (!image) return "";
@@ -88,7 +103,7 @@ export class BlindfoldTrainer {
     header(): string {
         const stats = this.stats;
         return '<div class="trainer-navigation"><header class="page-header bld-page-header"><div class="top-stats"><div><span>已录入<b>' + stats.pairs + '<small> 组</small></b></span></div><div><span>回忆正确率<b>' +
-            (stats.reviews ? stats.accuracy : "—") + '<small> %</small></b></span></div></div></header>' +
+            (stats.reviews ? stats.accuracy + '<small> %</small>' : "—") + '</b></span></div></div></header>' +
             '<nav class="page-tabs" aria-label="盲拧功能">' + (["encode", "library", "train", "schema"] as const).map(view => '<button data-bld-view="' + view + '" class="' +
             (view === this.view ? "active" : "") + '" aria-current="' + (view === this.view ? "page" : "false") + '">' + ({ encode: "编码记忆", library: "编码词库", train: "记忆练习", schema: "编码方案" }[view]) + '</button>').join("") +
             '</nav></div>';
@@ -97,7 +112,7 @@ export class BlindfoldTrainer {
         return '<div id="bld-app">' + this.header() + '<div class="bld-range"><label>练习范围 <select id="bld-group" aria-label="盲拧练习范围">' +
             (["general", "edge", "corner"] as BLDGroup[]).map(group => '<option value="' + group + '" ' + (group === this.store.group ? "selected" : "") + '>' +
             (group === "general" ? "通用 · 全部编码" : labels[group] + " · 排除同块编码") + '</option>').join("") + '</select></label><span>' +
-            ({ speffz: "Speffz", chichu: "彳亍", custom: "自定义" }[this.store.scheme]) + ' / ' + (this.view === "encode" ? unmemorizedCodes(this.store).length + ' 组未录入编码' : this.pool().length + ' 个可练词') + '</span></div>' +
+            ({ speffz: "Speffz", chichu: "彳亍", custom: "自定义" }[this.store.scheme]) + ' / ' + (this.view === "encode" ? unmemorizedCodes(this.store).length + ' 组未录入编码' : (this.view === "train" ? this.pool().length : this.store.entries.filter(e => eligibleEntry(e, this.store)).length) + ' 个可练词') + '</span></div>' +
             (this.notice ? '<div class="bld-notice" role="status">' + esc(this.notice) + (this.deleted ? '<button data-bld-action="undo-delete">撤销删除</button>' : '') + '</div>' : '') +
             (this.view === "encode" ? this.encodingView() : this.view === "library" ? this.library() : this.view === "schema" ? this.schema() : this.training()) +
             '<footer class="page-footnote"><a href="./NOTICE.md" target="_blank" rel="noreferrer">关于与许可</a></footer></div>';
@@ -105,23 +120,26 @@ export class BlindfoldTrainer {
     private encodingView(): string {
         const q = this.encoding, entry = this.store.entries.find(e => e.id === q.entryId), submitted = q.phase !== "input", words = mnemonicWords(q.code);
         if (!q.code) return '<section class="bld-empty"><span class="empty-icon">' + icon("check") + '</span><h2>当前范围的编码已全部录入</h2><p>到记忆练习巩固这些联想词。</p><button class="outline-button" data-bld-view="train">开始记忆练习</button></section>';
-        const status = q.phase === "searching" ? "正在查找配图…" : this.encodingChoosing ? "选择对应的图片" : q.error ? "配图暂未找到，可重新搜索" : q.reused ? "已载入配图" : entry?.image ? "配图已保存" : "联想词已保存";
-        return '<section class="bld-encoding ' + (submitted ? 'has-result' : '') + '"><div class="bld-encoding-top"><span>' + icon("memory") + ' 输入联想词</span><button class="text-button" data-bld-action="next-encoding">' +
-            (submitted ? "下一组" : "换一组") + ' ' + icon("arrow") + '</button></div><div class="bld-encoding-main"><div class="bld-encoding-code">' + esc(displayCode(q.code)) + '</div>' +
-            '<form id="bld-encoding-form"><label class="sr-only" for="bld-encoding-word">联想词</label><input id="bld-encoding-word" maxlength="80" placeholder="输入这组编码对应的联想词" autocomplete="off" value="' + esc(q.word) + '" ' +
-            (submitted ? 'disabled' : '') + '><button class="primary" type="submit" aria-label="记住这个词" ' + (submitted ? 'disabled' : '') + '>' + icon("check") + '<span>记住这个词</span></button></form>' +
+        const status = q.phase === "searching" ? "正在查找配图…" : this.encodingChoosing ? "选择配图" : q.error ? "暂未找到配图" :
+            !q.saved ? "尚未保存" : q.reused ? "已载入配图" : entry?.image ? "配图已保存" : "联想词已保存";
+        return '<section class="bld-encoding ' + (submitted ? 'has-result' : '') + '"><div class="bld-encoding-top"><span>' + (submitted ? '联想配图' : '新编码') + '</span>' +
+            (q.phase === "result" ? '' : '<button class="text-button" data-bld-action="next-encoding">' +
+            (submitted ? "下一组" : "换一组") + ' ' + icon("arrow") + '</button>') + '</div><div class="bld-encoding-main"><div class="bld-encoding-code">' + esc(displayCode(q.code)) + '</div>' +
+            (submitted ? '<h2 class="bld-encoding-name">' + esc(q.word) + '</h2>' :
+                '<form id="bld-encoding-form"><label class="sr-only" for="bld-encoding-word">联想词</label><input id="bld-encoding-word" maxlength="80" placeholder="输入联想词" autocomplete="off" value="' + esc(q.word) + '">' +
+                '<button class="primary" type="submit" aria-label="保存并配图">' + icon("check") + '<span>保存并配图</span></button></form>') +
             (!submitted ? (words.length ? '<div class="bld-mnemonic-suggestions" aria-label="参考候选词"><span>候选词</span><div>' + words.map((word, index) =>
-                '<button type="button" data-bld-candidate="' + index + '">' + esc(word) + '</button>').join("") + '</div></div>' : '<p class="bld-mnemonic-empty">这组暂无候选词，可以输入自己的联想。</p>') +
-                '<p class="bld-encoding-hint">输入或选择一个联想词，按 Enter 查看配图。</p>' :
+                '<button type="button" data-bld-candidate="' + index + '">' + esc(word) + '</button>').join("") + '</div></div>' : '<p class="bld-mnemonic-empty">暂无候选词，直接输入即可。</p>') +
+                '<p class="bld-encoding-hint">按 Enter 保存并查看配图</p>' :
                 '<div class="bld-encoding-result" role="status"><div class="bld-encoding-status ' + (q.phase === "searching" ? 'is-searching' : '') + '">' +
-                icon(q.phase === "searching" ? "search" : "check") + '<span>' + esc(status) + '</span></div><h2>' + esc(q.word) + '</h2>' +
+                icon(q.error || q.phase === "searching" ? "search" : this.encodingChoosing ? "image" : q.saved ? "check" : "help") + '<span>' + esc(status) + '</span></div>' +
                 (q.phase === "searching" ? '<div class="bld-encoding-loading"><span></span><p>正在查找这个词的代表图</p></div>' : this.encodingChoosing ?
                     '<div class="encoding-image-choices">' + this.encodingCandidates.map((image, i) => '<button data-bld-encoding-image="' + i + '" aria-label="选择记忆图片' + (i + 1) + '">' +
-                        this.image(image, image.meaning || image.title) + '<span>' + esc(image.meaning || image.title) + '</span><b>用这张</b></button>').join("") + '</div>' : this.image(entry?.image, q.word, true)) +
+                        this.image(image, image.meaning || image.title) + '<span>' + esc(image.meaning || image.title) + '</span><b>用这张</b></button>').join("") + '</div>' : entry?.image ? this.image(entry.image, q.word, true) : '') +
                 (!this.encodingChoosing && q.phase !== "searching" ? this.credit(entry?.image) : '') + (entry?.note ? '<p class="bld-encoding-note">' + esc(entry.note) + '</p>' : '') +
                 (q.error ? '<p class="bld-inline-error">' + esc(q.error) + '</p>' : '') + (!q.saved ? '<p class="bld-inline-error">本次修改暂未保存，请导出词库备份。</p>' : '') +
                 '<div class="bld-encoding-result-actions">' + (q.phase !== "searching" ? '<button class="primary" type="button" data-bld-action="next-encoding">下一组 ' + icon("arrow") + '</button>' +
-                '<button class="text-button" data-bld-action="replace-encoding-image">图片不对？重选</button>' +
+                '<button class="text-button" data-bld-action="replace-encoding-image">重新选图</button>' +
                 (entry ? '<button class="text-button" data-bld-edit="' + esc(entry.id) + '">编辑联想</button>' : '') : '') + '</div></div>') +
             '</div>' + (this.lastEncoding ? '<div class="bld-encoding-last"><span>上一个</span><b>' + esc(displayCode(this.lastEncoding.code)) + '</b><span>' + esc(this.lastEncoding.word) + '</span></div>' : '') + '</section>';
     }
@@ -173,16 +191,16 @@ export class BlindfoldTrainer {
             (this.bulkOpen ? '<section class="bld-bulk"><h3>批量录入</h3><p>每行一组：AB 词语；多个联想词用 / 分开。也支持 1 12 词语。</p><textarea id="bld-bulk-text" rows="5" placeholder="BC 白菜&#10;JD 鸡蛋&#10;PG 苹果">' +
                 esc(this.bulkText) + '</textarea><button class="primary" data-bld-action="save-bulk">加入词库 ' + icon("check") + '</button></section>' : '') +
             '<div class="bld-library-layout"><section class="bld-word-section"><div class="bld-section-title"><span>' + rows.length + ' 个联想词 · ' +
-            all.filter(e => !!e.image).length + ' 个已有配图</span><button class="text-button" data-bld-action="' + (this.batchRunning ? 'stop-images' : 'batch-images') + '" ' + (!all.length ? 'disabled' : '') + '>' +
+            rows.filter(e => !!e.image).length + ' 个已有配图</span><button class="text-button" data-bld-action="' + (this.batchRunning ? 'stop-images' : 'batch-images') + '" ' + (!all.length ? 'disabled' : '') + '>' +
             icon(this.batchRunning ? "close" : "image") + (this.batchRunning ? '停止配图' : '补齐缺少的图片') + '</button></div>' +
             (this.batchProgress ? '<p class="bld-batch-status" role="status">' + esc(this.batchProgress) + '</p>' : '') +
-            (this.matrix ? this.matrixMarkup() : rows.length ? '<div class="bld-word-grid">' + rows.map(entry => '<article class="bld-word-card">' +
+            (this.matrix ? this.matrixMarkup(rows) : rows.length ? '<div class="bld-word-grid">' + rows.map(entry => '<article class="bld-word-card">' +
                 '<button class="bld-word-image" data-bld-edit="' + esc(entry.id) + '" aria-label="编辑' + esc(displayCode(entry.code) + entry.word) + '">' + this.image(entry.image, entry.word) + '</button>' +
                 '<div class="bld-word-body"><div><b class="bld-code-tag">' + esc(displayCode(entry.code)) + '</b><span class="soft-label">' + labels[entry.group] + '</span></div><h3>' + esc(entry.word) + '</h3>' +
-                '<p>' + esc(entry.note || "添一个动作或场景，让这个词更有画面。") + '</p><div class="bld-word-actions"><button class="text-button" data-bld-edit="' + esc(entry.id) + '">编辑</button>' +
+                '' + (entry.note ? '<p>' + esc(entry.note) + '</p>' : '') + '<div class="bld-word-actions"><button class="text-button" data-bld-edit="' + esc(entry.id) + '">编辑</button>' +
                 '<button class="text-button" data-bld-remember="' + esc(entry.id) + '" aria-label="记忆' + esc(displayCode(entry.code) + entry.word) + '">记忆</button>' +
                 '<button class="text-button" data-bld-find="' + esc(entry.id) + '">' + icon("image") + (entry.image ? '换图' : '找图') + '</button></div>' + this.credit(entry.image) + '</div></article>').join("") + '</div>' :
-                '<div class="bld-empty"><span class="empty-icon">' + icon("memory") + '</span><h2>' + (all.length ? '没有找到这个编码词' : '从你熟悉的联想词开始') + '</h2><p>' +
+                '<div class="bld-empty"><span class="empty-icon">' + icon("memory") + '</span><h2>' + (all.length ? '没有找到这个编码词' : '词库为空') + '</h2><p>' +
                 (all.length ? '试试其他关键词。' : '录入编码与联想词，或导入词库文件。') + '</p>' +
                 (!all.length ? '<button class="outline-button" data-bld-action="demo">载入示例词库</button>' : '') + '</div>') +
             '<div class="bld-backup"><span>词库备份</span><button class="text-button" data-bld-action="import">' + icon("upload") + ' 导入 JSON</button><button class="text-button" data-bld-action="export">' +
@@ -190,8 +208,8 @@ export class BlindfoldTrainer {
             this.editor() + '</div>';
     }
     private editor(): string {
-        return '<aside class="bld-editor" aria-label="编码词编辑"><div class="bld-editor-title"><h2>' + (this.editing ? '编辑联想' : '录入联想') + '</h2>' +
-            (this.editing ? '<button class="text-button" data-bld-action="new">新增一个</button>' : icon("pencil")) + '</div>' +
+        return '<aside class="bld-editor' + (this.editorOpen ? ' is-open' : '') + '" aria-label="编码词编辑"><div class="bld-editor-title"><h2>' + (this.editing ? '编辑联想' : '录入联想') + '</h2>' +
+            (this.editing ? '<button class="text-button" data-bld-action="new">新增一个</button>' : '') + '<button class="icon-button close-editor" data-bld-action="close-editor" aria-label="收起编辑区">' + icon("close") + '</button></div>' +
             '<div class="bld-editor-fields"><label>编码<input id="bld-code" maxlength="12" placeholder="例如 JD" value="' + esc(this.draft.code) + '"></label>' +
             '<label>归属<select id="bld-entry-group">' + (["general", "edge", "corner"] as BLDGroup[]).map(group => '<option value="' + group + '" ' + (group === this.draft.group ? 'selected' : '') + '>' + labels[group] + '</option>').join("") + '</select></label></div>' +
             '<label class="bld-field">联想词<input id="bld-word" maxlength="80" placeholder="例如 鸡蛋" value="' + esc(this.draft.word) + '"></label>' +
@@ -210,9 +228,9 @@ export class BlindfoldTrainer {
             '<div class="bld-editor-save"><button class="primary" data-bld-action="save-word">' + icon("check") + ' 保存编码词</button>' +
             (this.editing ? '<button class="text-button delete-word" data-bld-action="delete-word">删除</button>' : '') + '</div></aside>';
     }
-    private matrixMarkup(): string {
+    private matrixMarkup(entries: BLDEntry[]): string {
         const letters = activeAlphabet(this.store), byCode = new Map<string, BLDEntry[]>();
-        this.store.entries.filter(e => this.store.group === "general" || e.group === "general" || e.group === this.store.group).forEach(entry => byCode.set(entry.code, [...(byCode.get(entry.code) || []), entry]));
+        entries.forEach(entry => byCode.set(entry.code, [...(byCode.get(entry.code) || []), entry]));
         return '<p class="bld-small-note">行是第一个编码，列是第二个编码；点击格子可录入或编辑。</p><div class="bld-matrix-wrap"><table class="bld-matrix"><thead><tr><th></th>' +
             letters.map(l => '<th>' + esc(l) + '</th>').join("") + '</tr></thead><tbody>' + letters.map(a => '<tr><th>' + esc(a) + '</th>' + letters.map(b => {
                 if (a === b) return '<td aria-label="相同编码">—</td>';
@@ -227,7 +245,7 @@ export class BlindfoldTrainer {
             '</select></label><label>词语范围<select id="bld-filter"><option value="all" ' + (this.filter === "all" ? 'selected' : '') + '>全部已录入</option><option value="due" ' +
             (this.filter === "due" ? 'selected' : '') + '>待复习</option><option value="weak" ' + (this.filter === "weak" ? 'selected' : '') + '>薄弱词</option></select></label>' +
             (this.mode === "sequence" ? '<label>每组数量<select id="bld-sequence-length">' + [3, 4, 6, 8, 10, 12].map(n => '<option value="' + n + '" ' + (n === this.sequenceLength ? 'selected' : '') + '>' + n + ' 组</option>').join("") + '</select></label>' : '') + '</div>' +
-            (!pool.length && !(this.mode !== "sequence" && this.question && this.store.entries.some(e => e.id === this.question!.id)) && !(this.mode === "sequence" && this.sequence) ? '<div class="bld-empty"><span class="empty-icon">' + icon("memory") + '</span><h2>' + (this.store.entries.length ? '当前范围内没有可练习的词' : '先建立你的编码词库') +
+            (!pool.length && !(this.mode !== "sequence" && this.question && this.store.entries.some(e => e.id === this.question!.id)) && !(this.mode === "sequence" && this.sequence) ? '<div class="bld-empty"><span class="empty-icon">' + icon("memory") + '</span><h2>' + (this.store.entries.length ? '当前范围没有可练习的词' : '词库为空') +
                 '</h2><p>' + (this.mode === "image-code" ? '看图练习需要配图。先在词库为联想词选图，或切换练习方式。' : '切换词语范围，或回到词库录入。角块、棱块练习会排除同一块上的编码组合。') +
                 '</p><button class="outline-button" data-bld-view="library">前往编码词库 ' + icon("arrow") + '</button></div>' : this.mode === "sequence" ? this.sequenceView() : this.questionView()) +
             '<div class="bld-training-summary"><span>累计回忆 <b>' + stats.reviews + '</b> 次</span><span>已有配图 <b>' + stats.images + '</b> 个词</span><span>待复习 <b>' + stats.due + '</b> 个词</span></div>' +
@@ -236,22 +254,22 @@ export class BlindfoldTrainer {
     private questionView(): string {
         const q = this.question, entry = q && this.store.entries.find(e => e.id === q.id);
         if (!q || !entry) return '<section class="bld-start"><h2>回忆编码词</h2><p>只从你录入的词出题，支持同编码的多个联想词。</p><button class="primary" data-bld-action="next-question">开始练习 ' + icon("arrow") + '</button></section>';
-        const expected = this.mode === "code-word" ? this.store.entries.filter(e => eligibleEntry(e, this.store) && e.code === entry.code).map(e => e.word).join(" / ") : displayCode(entry.code);
-        return '<section class="bld-recall"><div class="bld-recall-heading"><span>' + ({ "code-word": "看到编码，你想到什么？", "word-code": "这个词对应哪组编码？", "image-code": "看到画面，想起它的编码。", sequence: "" }[this.mode]) +
+        const expected = q.done ? recallAnswers(entry, this.mode, this.store).join(" / ") : "";
+        return '<section class="bld-recall"><div class="bld-recall-heading"><span>' + ({ "code-word": "写出联想词", "word-code": "写出对应编码", "image-code": "看图写编码", sequence: "" }[this.mode]) +
             '</span><span class="soft-label">' + labels[this.store.group] + ' / ' + this.pool().length + ' 个词</span></div><div class="bld-recall-main">' +
             (this.mode === "image-code" ? this.image(entry.image, "回忆这张图片对应的编码", true) : '<div class="bld-recall-prompt ' + (this.mode === "code-word" ? 'is-code' : '') + '">' + esc(this.mode === "code-word" ? displayCode(entry.code) : entry.word) + '</div>') +
             '<form id="bld-answer-form"><label class="sr-only" for="bld-answer">你的答案</label><input id="bld-answer" autocomplete="off" placeholder="' + (this.mode === "code-word" ? '输入联想词' : '输入编码，如 AB') + '" value="' + esc(q.answer) + '" ' + (q.done ? 'disabled' : '') +
             '><button class="primary" type="submit" ' + (q.done ? 'disabled' : '') + '>核对 ' + icon("check") + '</button></form>' +
-            (q.done ? '<div class="bld-answer-result ' + (q.correct ? 'correct' : 'incorrect') + '" role="status"><span>' + icon(q.correct ? "check" : "reset") + (q.correct ? '答对了' : '再记住一次') + ' · ' + (q.elapsed / 1000).toFixed(1) + ' 秒</span><h3>' + esc(expected) + '</h3>' +
+            (q.done ? '<div class="bld-answer-result ' + (q.correct ? 'correct' : 'incorrect') + '" role="status"><span>' + icon(q.correct ? "check" : "reset") + (q.correct ? '答对了' : '未答对') + ' · ' + (q.elapsed / 1000).toFixed(1) + ' 秒</span><h3>' + esc(expected) + '</h3>' +
                 (entry.note ? '<p>' + esc(entry.note) + '</p>' : '') + (this.mode !== "image-code" ? this.image(entry.image, entry.word, true) : '') + this.credit(entry.image) + '</div>' : '') +
-            '<div class="bld-recall-actions">' + (q.done ? '<button class="primary" data-bld-action="next-question">下一组 ' + icon("arrow") + '</button>' : '<button class="text-button" data-bld-action="reveal-question">想不起来，看看答案</button>') +
+            '<div class="bld-recall-actions">' + (q.done ? '<button class="primary" data-bld-action="next-question">下一组 ' + icon("arrow") + '</button>' : '<button class="text-button" data-bld-action="reveal-question">查看答案</button>') +
             '<button class="text-button" data-bld-edit="' + esc(entry.id) + '">编辑这个联想</button></div></div></section>';
     }
     private sequenceView(): string {
         const seq = this.sequence;
         if (!seq) return '<section class="bld-start"><h2>串联记忆</h2><p>先看编码、联想词和图片，再遮住它们，按顺序回忆编码。</p><button class="primary" data-bld-action="new-sequence">开始一组 ' + icon("arrow") + '</button></section>';
         const rows = seq.ids.map(id => this.store.entries.find(e => e.id === id)!);
-        return '<section class="bld-sequence"><div class="bld-recall-heading"><span>' + ({ memorize: '把这些画面按顺序连起来', recall: '按顺序写出刚才的编码', result: '这一组的回忆结果' }[seq.stage]) +
+        return '<section class="bld-sequence"><div class="bld-recall-heading"><span>' + ({ memorize: '按顺序记住编码', recall: '按顺序写出刚才的编码', result: '这一组的回忆结果' }[seq.stage]) +
             '</span><span class="soft-label">' + rows.length + ' 组' + (seq.stage === "result" ? ' · 记忆用时 ' + (seq.elapsed / 1000).toFixed(1) + ' 秒' : '') + '</span></div>' +
             (seq.stage === "memorize" ? '<div class="bld-sequence-grid">' + rows.map(entry => '<article>' + this.image(entry.image, entry.word) + '<b>' + esc(displayCode(entry.code)) + '</b><h3>' + esc(entry.word) +
                 '</h3><p>' + esc(entry.note) + '</p></article>').join("") + '</div><button class="primary" data-bld-action="recall-sequence">记好了，开始回忆 ' + icon("eye") + '</button>' :
@@ -271,7 +289,7 @@ export class BlindfoldTrainer {
             (["speffz", "chichu", "custom"] as BLDScheme[]).map(scheme => '<option value="' + scheme + '" ' + (scheme === this.store.scheme ? 'selected' : '') + '>' + ({ speffz: "Speffz", chichu: "彳亍", custom: "自定义" }[scheme]) + '</option>').join("") + '</select></label></div>' +
             '<div class="bld-letter-net" aria-label="角棱编码展开图">' + maps.map(face => {
                 const c = face.corners, e = face.edges, cells = [corner[c[0]], edge[e[0]], corner[c[1]], edge[e[1]], face.name, edge[e[2]], corner[c[2]], edge[e[3]], corner[c[3]]];
-                return '<div class="bld-letter-face letter-face-' + face.name.toLowerCase() + '">' + cells.map((value, i) => '<span class="' + (i === 4 ? 'center' : i % 2 === 0 ? 'corner-code' : 'edge-code') + '">' + esc(value) + '</span>').join("") + '</div>';
+                return '<div class="bld-letter-face letter-face-' + face.name.toLowerCase() + '">' + cells.map((value, i) => '<span class="' + (i === 4 ? 'center' : i % 2 === 0 ? 'corner-code' : 'edge-code') + (value.length === 3 ? ' long-label' : '') + '">' + esc(value) + '</span>').join("") + '</div>';
             }).join("") + '</div><div class="bld-schema-legend"><span>角落为角块编码</span><span>边中为棱块编码</span></div>' +
             (this.store.scheme === "custom" ? '<div class="bld-custom-schema"><p>每行按同一块分组：角块每3个、棱块每2个。顺序对应下方位置说明，填入24个不重复的编码。</p>' +
                 '<label class="bld-field">角块编码<textarea id="bld-corner-letters" rows="3">' + esc(this.cornerDraft) + '</textarea></label><p class="bld-small-note">块顺序：UFL、UBL、UBR、UFR、DFL、DBL、DBR、DFR；每块从 U/D 贴纸开始，顺序与展开图一致。</p>' +
@@ -295,35 +313,38 @@ export class BlindfoldTrainer {
             target.parentElement?.classList.add("image-failed");
         }, true);
     }
-    private edit(entry?: BLDEntry, pair = "") {
+    private edit(entry?: BLDEntry, pair = "", open = true) {
         this.imageAbort?.abort(); this.imageToken++; this.imageLoading = false; this.imageError = ""; this.imageResults = [];
-        this.view = "library"; this.editing = entry?.id || null;
+        this.view = "library"; this.editing = entry?.id || null; this.editorOpen = open;
         this.draft = entry ? { code: displayCode(entry.code), word: entry.word, group: entry.group, note: entry.note, keyword: entry.keyword, url: "", image: entry.image } : { ...emptyDraft(), code: pair ? displayCode(pair) : "", group: this.store.group };
-        this.rerender(); this.focus("#bld-code");
+        this.rerender(); if (open) this.focus("#bld-code");
     }
     private async findImages() {
-        const keyword = this.draft.keyword || this.draft.word;
+        const keyword = this.draft.keyword.trim() || this.draft.word.trim();
         this.imageAbort?.abort(); const token = ++this.imageToken;
         this.imageAbort = new AbortController(); this.imageLoading = true; this.imageError = ""; this.imageResults = []; this.rerender();
         try {
             const images = await searchMemoryImages(keyword, this.imageAbort.signal, true);
             if (token !== this.imageToken) return;
-                this.imageResults = images;
+            this.imageResults = images;
             if (!images.length) this.imageError = "没有找到合适图片，试试英文、具体物品名或外部图片搜索。";
         } catch (error) { if (token === this.imageToken) this.imageError = error.message; }
         finally { if (token === this.imageToken) { this.imageLoading = false; this.rerender(); } }
     }
     private saveWord() {
         const code = parseCode(this.draft.code), word = this.draft.word.trim();
-        if (!word) throw new Error("请填写这个编码的联想词。");
+        if (!word) throw new Error("请填写联想词。");
         if (this.store.entries.some(e => e.id !== this.editing && e.code === code && e.word === word && e.group === this.draft.group)) throw new Error("这个编码词已经在词库里了。");
         const existing = this.store.entries.find(e => e.id === this.editing), entry = existing || makeEntry(code, word, this.draft.group);
         if (!existing && this.store.entries.length >= 6000) throw new Error("词库已满，请先导出备份。");
-        if (existing && (entry.code !== code || entry.word !== word || entry.group !== this.draft.group)) Object.assign(entry, { reviews: 0, correct: 0, mistakes: 0, streak: 0, due: 0 });
+        const imageChanged = existing && entry.image?.url !== this.draft.image?.url;
+        const changed = existing && (entry.code !== code || entry.word !== word || entry.group !== this.draft.group);
+        if (changed) Object.assign(entry, { reviews: 0, correct: 0, mistakes: 0, streak: 0, due: 0 });
         Object.assign(entry, { code, word, group: this.draft.group, note: this.draft.note.trim(), keyword: this.draft.keyword.trim(), image: this.draft.image, updated: Date.now() });
         if (!existing) this.store.entries.push(entry);
+        if (changed || imageChanged) this.invalidateEntry(entry.id);
         this.editing = entry.id;
-        if (this.save()) this.toast("编码词已保存");
+        if (this.save()) { this.toast("编码词已保存"); this.editorOpen = false; }
         this.notice = ""; this.rerender();
     }
     private nextQuestion() {
@@ -331,23 +352,22 @@ export class BlindfoldTrainer {
         const alternatives = pool.filter(e => e.code !== this.previousCode);
         const entry = shuffle(alternatives.length ? alternatives : pool)[0];
         this.previousCode = entry.code;
-        this.question = { id: entry.id, started: performance.now(), done: false, answer: "", correct: false, elapsed: 0 };
+        this.question = { id: entry.id, clock: new PracticeClock(), done: false, answer: "", correct: false, elapsed: 0 };
         this.rerender(); this.focus("#bld-answer");
     }
     private answer(reveal: boolean) {
         const q = this.question, entry = q && this.store.entries.find(e => e.id === q.id);
         if (!q || q.done || !entry) return;
-        if (!reveal && !q.answer.trim()) { this.toast("先写下你的答案，或点击“想不起来”。"); return; }
-        let correct = !reveal && matchesWord(q.answer, entry.code, this.store.entries.filter(e => eligibleEntry(e, this.store)));
-        if (this.mode !== "code-word") { try { correct = !reveal && parseCode(q.answer) === entry.code; } catch { correct = false; } }
-        q.done = true; q.correct = correct; q.elapsed = performance.now() - q.started;
+        if (!reveal && !q.answer.trim()) { this.toast("先写下你的答案，或点击“查看答案”。"); return; }
+        const correct = !reveal && acceptsRecallAnswer(q.answer, entry, this.mode, this.store);
+        q.done = true; q.correct = correct; q.elapsed = q.clock.read();
         reviewEntry(entry, correct); this.save(); this.rerender(); this.focus('[data-bld-action="next-question"]');
     }
     private newSequence() {
         const unique = new Map<string, BLDEntry>(); shuffle(this.pool()).forEach(e => { if (!unique.has(e.code)) unique.set(e.code, e); });
         const entries = shuffle(Array.from(unique.values())).slice(0, this.sequenceLength);
-        if (!entries.length) return;
-        this.sequence = { ids: entries.map(e => e.id), stage: "memorize", answers: entries.map(() => ""), results: [], started: performance.now(), elapsed: 0 };
+        if (!entries.length) { this.sequence = null; this.rerender(); return; }
+        this.sequence = { ids: entries.map(e => e.id), stage: "memorize", answers: entries.map(() => ""), results: [], clock: new PracticeClock(), elapsed: 0 };
         this.rerender();
     }
     private finishSequence() {
@@ -368,9 +388,10 @@ export class BlindfoldTrainer {
             if (this.batchAbort.signal.aborted) break;
             this.batchProgress = "正在为“" + entry.word + "”找图 · " + done + " / " + pool.length; this.rerender();
             try {
-                const images = await searchMemoryImages(entry.keyword || entry.word, this.batchAbort.signal);
+                const keyword = entry.keyword || entry.word, word = entry.word;
+                const images = await searchMemoryImages(keyword, this.batchAbort.signal);
                 // Do not overwrite a picture the user selected while a request was running.
-                const live = this.store.entries.find(e => e.id === entry.id);
+                const live = this.store.entries.find(e => e.id === entry.id && e.word === word && (e.keyword || e.word) === keyword);
                 const recommended = images.find(image => image.match === "entity" && image.recommended);
                 if (live && !live.image && recommended && !this.batchAbort.signal.aborted) {
                     live.image = recommended; matched++; this.save();
@@ -395,6 +416,7 @@ export class BlindfoldTrainer {
             return;
         }
         if (target.dataset.bldView) {
+            this.editorOpen = false;
             this.view = target.dataset.bldView as "encode" | "library" | "train" | "schema"; this.notice = "";
             if (this.view === "encode" && this.encoding.phase === "input" && !unmemorizedCodes(this.store).includes(this.encoding.code)) { this.nextEncoding(); return; }
             this.rerender(); if (this.view === "encode") this.focus("#bld-encoding-word"); return;
@@ -430,9 +452,10 @@ export class BlindfoldTrainer {
                 case "retry-encoding-image": this.submitEncoding(true); break;
                 case "replace-encoding-image": this.submitEncoding(true, true); break;
                 case "new": this.edit(); break;
+                case "close-editor": this.editorOpen = false; this.rerender(); this.focus('[data-bld-action="new"]'); break;
                 case "bulk": this.bulkOpen = !this.bulkOpen; this.rerender(); break;
                 case "matrix": this.matrix = !this.matrix; this.rerender(); break;
-                case "demo": this.store.entries = mergeEntries(this.store.entries, parseBulkEntries(DEMO_WORDS, "general")); this.save(); this.rerender(); this.toast("示例词库已加入，可自行修改或继续录入。"); break;
+                case "demo": this.store.entries = mergeEntries(this.store.entries, parseBulkEntries(DEMO_WORDS, "general")); if (this.save()) this.toast("已加入示例词库"); this.rerender(); break;
                 case "save-bulk": { const before = this.store.entries.length; this.store.entries = mergeEntries(this.store.entries, parseBulkEntries(this.bulkText, this.store.group));
                     this.notice = "已新增 " + (this.store.entries.length - before) + " 个词，相同编码词已去重。"; this.save(); this.bulkOpen = false; this.bulkText = ""; this.rerender(); break; }
                 case "save-word": this.saveWord(); break;
@@ -441,15 +464,15 @@ export class BlindfoldTrainer {
                     this.draft.image = { url, source: "", title: this.draft.word || "自选图片", author: "", license: "", match: "chosen" }; this.rerender(); break; }
                 case "remove-image": this.draft.image = undefined; this.rerender(); break;
                 case "delete-word": { const entry = this.store.entries.find(e => e.id === this.editing); if (!entry) break;
-                    this.deleted = entry; this.store.entries = this.store.entries.filter(e => e.id !== entry.id); this.notice = "已删除“" + entry.word + "”。";
-                    this.save(); this.edit(); break; }
+                    this.deleted = entry; this.store.entries = this.store.entries.filter(e => e.id !== entry.id); this.invalidateEntry(entry.id); this.notice = "已删除“" + entry.word + "”。";
+                    this.save(); this.edit(undefined, "", false); break; }
                 case "undo-delete": if (this.deleted) { this.store.entries = mergeEntries(this.store.entries, [this.deleted]); this.deleted = null; this.notice = "已恢复编码词。"; this.save(); this.rerender(); } break;
                 case "next-question": this.nextQuestion(); break;
                 case "reveal-question": this.answer(true); break;
                 case "new-sequence": this.newSequence(); break;
-                case "recall-sequence": if (this.sequence?.stage === "memorize") { this.sequence.elapsed = performance.now() - this.sequence.started; this.sequence.stage = "recall"; this.rerender(); this.focus('[data-bld-sequence-index="0"]'); } break;
+                case "recall-sequence": if (this.sequence?.stage === "memorize") { this.sequence.elapsed = this.sequence.clock.read(); this.sequence.stage = "recall"; this.rerender(); this.focus('[data-bld-sequence-index="0"]'); } break;
                 case "save-schema": { const edge = parseLetters(this.edgeDraft), corner = parseLetters(this.cornerDraft); this.store.edgeLetters = edge; this.store.cornerLetters = corner;
-                    this.question = null; this.sequence = null; this.save(); this.nextEncoding(); this.toast("自定义编码方案已保存"); break; }
+                    this.question = null; this.sequence = null; if (this.save()) this.toast("自定义编码方案已保存"); this.nextEncoding(); break; }
                 case "import": document.querySelector<HTMLInputElement>("#bld-import-file")?.click(); break;
                 case "export": { const blob = new Blob([JSON.stringify({ app: "cube-studio-bld", version: 1, ...this.store }, null, 2)], { type: "application/json" });
                     const url = URL.createObjectURL(blob), link = document.createElement("a"); link.href = url; link.download = "盲拧编码词库-" + new Date().toISOString().slice(0, 10) + ".json";
@@ -463,16 +486,20 @@ export class BlindfoldTrainer {
         const input = event.target as HTMLInputElement;
         if (input.id === "bld-encoding-word") this.encoding.word = input.value;
         if (input.id === "bld-code") this.draft.code = input.value;
-        if (input.id === "bld-word") {
-            this.draft.word = input.value;
+        if (input.id === "bld-word" || input.id === "bld-keyword") {
             this.imageAbort?.abort(); this.imageToken++; this.imageLoading = false;
-            this.draft.image = undefined; this.imageResults = [];
+            this.imageResults = []; this.imageError = "";
+            document.querySelector(".bld-editor .bld-inline-error")?.remove();
+            document.querySelector(".bld-image-results")?.remove();
             const button = document.querySelector<HTMLButtonElement>('[data-bld-action="search-images"]');
             if (button) { button.disabled = false; button.innerHTML = icon("search") + "联网找图"; }
+        }
+        if (input.id === "bld-word") {
+            this.draft.word = input.value;
+            this.draft.image = undefined;
             const preview = document.querySelector<HTMLElement>(".bld-editor>.bld-image");
             if (preview) { preview.classList.add("no-image"); preview.querySelector("img")?.remove(); }
             document.querySelector(".bld-editor>.image-credit")?.remove();
-            document.querySelector(".bld-image-results")?.remove();
             document.querySelector('[data-bld-action="remove-image"]')?.remove();
         }
         if (input.id === "bld-note") this.draft.note = input.value;
@@ -483,7 +510,7 @@ export class BlindfoldTrainer {
         if (input.id === "bld-edge-letters") this.edgeDraft = input.value;
         if (input.id === "bld-corner-letters") this.cornerDraft = input.value;
         if (input.dataset.bldSequenceIndex !== undefined && this.sequence) this.sequence.answers[Number(input.dataset.bldSequenceIndex)] = input.value;
-        if (input.id === "bld-search") { this.query = input.value; if ((event as InputEvent).isComposing) return;
+        if (input.id === "bld-search") { this.query = input.value; this.editorOpen = false; if ((event as InputEvent).isComposing) return;
             const start = input.selectionStart || 0; this.rerender(); const next = document.querySelector<HTMLInputElement>("#bld-search"); next?.focus(); next?.setSelectionRange(start, start); }
         if (["bld-word", "bld-keyword"].includes(input.id)) {
             const link = document.querySelector<HTMLAnchorElement>(".bld-image-tools a"); if (link) link.href = "https://www.bing.com/images/search?q=" + encodeURIComponent(this.draft.keyword || this.draft.word);
@@ -492,7 +519,7 @@ export class BlindfoldTrainer {
     private async change(event: Event) {
         const input = event.target as HTMLInputElement;
         if (input.id === "bld-entry-group") this.draft.group = input.value as BLDGroup;
-        if (input.id === "bld-group") { this.store.group = input.value as BLDGroup; this.question = null; this.sequence = null; this.save(); this.nextEncoding(); }
+        if (input.id === "bld-group") { this.store.group = input.value as BLDGroup; if (!this.editing && !this.draft.code && !this.draft.word) this.draft.group = this.store.group; this.question = null; this.sequence = null; this.save(); this.nextEncoding(); }
         if (input.id === "bld-mode") { this.mode = input.value as Mode; this.question = null; this.sequence = null; this.rerender(); }
         if (input.id === "bld-filter") { this.filter = input.value; this.question = null; this.sequence = null; this.rerender(); }
         if (input.id === "bld-sequence-length") { this.sequenceLength = Number(input.value); this.sequence = null; this.rerender(); }
@@ -502,6 +529,7 @@ export class BlindfoldTrainer {
                 const file = input.files[0]; if (file.size > 5 * 1024 * 1024) throw new Error("词库文件不能超过5MB。");
                 const value = JSON.parse(await file.text()), incoming = importBLD(value), before = this.store.entries.length;
                 this.store.entries = mergeEntries(this.store.entries, incoming);
+                this.question = null; this.sequence = null;
                 if (value.app === "cube-studio-bld") {
                     const imported = loadBLDStore(JSON.stringify(value));
                     this.store.edgeLetters = imported.edgeLetters; this.store.cornerLetters = imported.cornerLetters; this.store.scheme = imported.scheme;
